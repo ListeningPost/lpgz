@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero-banner.svg" alt="LPGZ — Listening Post Neural Lossless Compression" width="100%" />
+  <img src="docs/assets/lpgz-overview.png" alt="LPGZ — Listening Post Neural Lossless Compression" width="100%" />
 </p>
 
 <p align="center">
