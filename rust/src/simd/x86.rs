@@ -4,6 +4,7 @@
 //! (no FMA, identical tree-reduction order, identical ties-to-even rounding).
 
 #![cfg(target_arch = "x86_64")]
+#![allow(dead_code)]
 
 use std::arch::x86_64::*;
 
@@ -412,10 +413,11 @@ unsafe fn avx2_update_i8_row_int(
     let g = _mm256_sub_epi16(p, _mm256_loadu_si256(oh.as_ptr() as *const __m256i));
 
     let vlr = _mm256_set1_epi32(lr_q4 as i32);
+    let vhalf = _mm256_set1_epi32(2048);
     let g_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(g));
     let g_hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(g));
-    let s_lo = _mm256_srai_epi32::<12>(_mm256_mullo_epi32(g_lo, vlr));
-    let s_hi = _mm256_srai_epi32::<12>(_mm256_mullo_epi32(g_hi, vlr));
+    let s_lo = _mm256_srai_epi32::<12>(_mm256_add_epi32(_mm256_mullo_epi32(g_lo, vlr), vhalf));
+    let s_hi = _mm256_srai_epi32::<12>(_mm256_add_epi32(_mm256_mullo_epi32(g_hi, vlr), vhalf));
 
     let step0 = _mm_packs_epi32(
         _mm256_castsi256_si128(s_lo),
@@ -427,11 +429,50 @@ unsafe fn avx2_update_i8_row_int(
     );
 
     let r = _mm256_cvtepi8_epi16(_mm_loadu_si128(row.as_ptr() as *const __m128i));
-    let d = _mm256_sub_epi16(r, _mm256_srai_epi16::<9>(r));
-    let n0 = _mm_subs_epi16(_mm256_castsi256_si128(d), step0);
-    let n1 = _mm_subs_epi16(_mm256_extracti128_si256::<1>(d), step1);
+    let n0 = _mm_subs_epi16(_mm256_castsi256_si128(r), step0);
+    let n1 = _mm_subs_epi16(_mm256_extracti128_si256::<1>(r), step1);
     let packed = _mm_max_epi8(_mm_packs_epi16(n0, n1), _mm_set1_epi8(-127));
     _mm_storeu_si128(row.as_mut_ptr() as *mut __m128i, packed);
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_update_bias_row_int(
+    bias_q8: &mut [i16; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_bias_q8: i16,
+) {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let p = _mm256_loadu_si256(probs_q12.as_ptr() as *const __m256i);
+    let g = _mm256_sub_epi16(p, _mm256_loadu_si256(oh.as_ptr() as *const __m256i));
+
+    let vlr = _mm256_set1_epi32(lr_bias_q8 as i32);
+    let vhalf = _mm256_set1_epi32(2048);
+    let g_lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(g));
+    let g_hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(g));
+    let s_lo = _mm256_srai_epi32::<12>(_mm256_add_epi32(_mm256_mullo_epi32(g_lo, vlr), vhalf));
+    let s_hi = _mm256_srai_epi32::<12>(_mm256_add_epi32(_mm256_mullo_epi32(g_hi, vlr), vhalf));
+
+    let step0 = _mm_packs_epi32(
+        _mm256_castsi256_si128(s_lo),
+        _mm256_extracti128_si256::<1>(s_lo),
+    );
+    let step1 = _mm_packs_epi32(
+        _mm256_castsi256_si128(s_hi),
+        _mm256_extracti128_si256::<1>(s_hi),
+    );
+    let step = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(step0), step1);
+
+    let b = _mm256_loadu_si256(bias_q8.as_ptr() as *const __m256i);
+    let d = _mm256_sub_epi16(
+        b,
+        _mm256_srai_epi16::<8>(_mm256_add_epi16(b, _mm256_set1_epi16(128))),
+    );
+    let n = _mm256_min_epi16(
+        _mm256_max_epi16(_mm256_subs_epi16(d, step), _mm256_set1_epi16(-2048)),
+        _mm256_set1_epi16(2048),
+    );
+    _mm256_storeu_si256(bias_q8.as_mut_ptr() as *mut __m256i, n);
 }
 
 #[target_feature(enable = "avx2")]
@@ -707,22 +748,60 @@ unsafe fn sse41_update_i8_row_int(
     );
 
     let vlr = _mm_set1_epi32(lr_q4 as i32);
-    let s0 = _mm_srai_epi32::<12>(_mm_mullo_epi32(_mm_cvtepi16_epi32(g0), vlr));
-    let s1 = _mm_srai_epi32::<12>(_mm_mullo_epi32(_mm_cvtepi16_epi32(_mm_srli_si128::<8>(g0)), vlr));
-    let s2 = _mm_srai_epi32::<12>(_mm_mullo_epi32(_mm_cvtepi16_epi32(g1), vlr));
-    let s3 = _mm_srai_epi32::<12>(_mm_mullo_epi32(_mm_cvtepi16_epi32(_mm_srli_si128::<8>(g1)), vlr));
+    let vhalf = _mm_set1_epi32(2048);
+    let s0 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(g0), vlr), vhalf));
+    let s1 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(_mm_srli_si128::<8>(g0)), vlr), vhalf));
+    let s2 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(g1), vlr), vhalf));
+    let s3 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(_mm_srli_si128::<8>(g1)), vlr), vhalf));
     let step0 = _mm_packs_epi32(s0, s1);
     let step1 = _mm_packs_epi32(s2, s3);
 
     let raw = _mm_loadu_si128(row.as_ptr() as *const __m128i);
     let r0 = _mm_cvtepi8_epi16(raw);
     let r1 = _mm_cvtepi8_epi16(_mm_srli_si128::<8>(raw));
-    let d0 = _mm_sub_epi16(r0, _mm_srai_epi16::<9>(r0));
-    let d1 = _mm_sub_epi16(r1, _mm_srai_epi16::<9>(r1));
-    let n0 = _mm_subs_epi16(d0, step0);
-    let n1 = _mm_subs_epi16(d1, step1);
+    let n0 = _mm_subs_epi16(r0, step0);
+    let n1 = _mm_subs_epi16(r1, step1);
     let packed = _mm_max_epi8(_mm_packs_epi16(n0, n1), _mm_set1_epi8(-127));
     _mm_storeu_si128(row.as_mut_ptr() as *mut __m128i, packed);
+}
+
+#[target_feature(enable = "sse4.1")]
+unsafe fn sse41_update_bias_row_int(
+    bias_q8: &mut [i16; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_bias_q8: i16,
+) {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let g0 = _mm_sub_epi16(
+        _mm_loadu_si128(probs_q12.as_ptr() as *const __m128i),
+        _mm_loadu_si128(oh.as_ptr() as *const __m128i),
+    );
+    let g1 = _mm_sub_epi16(
+        _mm_loadu_si128(probs_q12.as_ptr().add(8) as *const __m128i),
+        _mm_loadu_si128(oh.as_ptr().add(8) as *const __m128i),
+    );
+
+    let vlr = _mm_set1_epi32(lr_bias_q8 as i32);
+    let vhalf = _mm_set1_epi32(2048);
+    let s0 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(g0), vlr), vhalf));
+    let s1 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(_mm_srli_si128::<8>(g0)), vlr), vhalf));
+    let s2 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(g1), vlr), vhalf));
+    let s3 = _mm_srai_epi32::<12>(_mm_add_epi32(_mm_mullo_epi32(_mm_cvtepi16_epi32(_mm_srli_si128::<8>(g1)), vlr), vhalf));
+    let step0 = _mm_packs_epi32(s0, s1);
+    let step1 = _mm_packs_epi32(s2, s3);
+
+    let b0 = _mm_loadu_si128(bias_q8.as_ptr() as *const __m128i);
+    let b1 = _mm_loadu_si128(bias_q8.as_ptr().add(8) as *const __m128i);
+    let v128 = _mm_set1_epi16(128);
+    let d0 = _mm_sub_epi16(b0, _mm_srai_epi16::<8>(_mm_add_epi16(b0, v128)));
+    let d1 = _mm_sub_epi16(b1, _mm_srai_epi16::<8>(_mm_add_epi16(b1, v128)));
+    let lo_b = _mm_set1_epi16(-2048);
+    let hi_b = _mm_set1_epi16(2048);
+    let n0 = _mm_min_epi16(_mm_max_epi16(_mm_subs_epi16(d0, step0), lo_b), hi_b);
+    let n1 = _mm_min_epi16(_mm_max_epi16(_mm_subs_epi16(d1, step1), lo_b), hi_b);
+    _mm_storeu_si128(bias_q8.as_mut_ptr() as *mut __m128i, n0);
+    _mm_storeu_si128(bias_q8.as_mut_ptr().add(8) as *mut __m128i, n1);
 }
 
 #[target_feature(enable = "sse4.1")]
@@ -930,6 +1009,22 @@ pub(crate) fn update_i8_row_int(
         unsafe { sse41_update_i8_row_int(row, probs_q12, sym, lr_q4) }
     } else {
         scalar::update_i8_row_int(row, probs_q12, sym, lr_q4)
+    }
+}
+
+#[inline]
+pub(crate) fn update_bias_row_int(
+    bias_q8: &mut [i16; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_bias_q8: i16,
+) {
+    if is_x86_feature_detected!("avx2") {
+        unsafe { avx2_update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8) }
+    } else if is_x86_feature_detected!("sse4.1") {
+        unsafe { sse41_update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8) }
+    } else {
+        scalar::update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8)
     }
 }
 

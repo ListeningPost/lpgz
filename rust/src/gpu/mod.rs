@@ -244,8 +244,6 @@ mod tests {
         use std::path::Path;
         use std::time::Instant;
 
-        const BLOCK_SZ: usize = 65536;
-
         let dev = gpu_device_info(Backend::Metal).expect("expected live Apple GPU");
 
         let corpus_path = Path::new("bench/corpus/large_mixed.bin");
@@ -263,9 +261,8 @@ mod tests {
             ("synthetic-4MiB", buf)
         };
 
-        let blocks: Vec<&[u8]> = src.chunks(BLOCK_SZ).collect();
         let orig_bytes = src.len();
-        let n_blocks = blocks.len();
+        let orig_mb = (orig_bytes as f64) / (1024.0 * 1024.0);
 
         // Warm up shader compilation + PSO cache once before timing.
         let warm = try_compress_blocks_gpu(Backend::Metal, &[&src[..orig_bytes.min(4096)]])
@@ -275,58 +272,71 @@ mod tests {
                 .expect("Metal warmup decompress failed");
         assert_eq!(warm_dec[0].as_slice(), &src[..orig_bytes.min(4096)]);
 
-        // Timed GPU batch compression.
-        let t0 = Instant::now();
-        let comp_blocks =
-            try_compress_blocks_gpu(Backend::Metal, &blocks).expect("Metal GPU compress failed");
-        let enc_secs = t0.elapsed().as_secs_f64();
+        for &block_sz in &[8192usize, 16384usize] {
+            let blocks: Vec<&[u8]> = src.chunks(block_sz).collect();
+            let n_blocks = blocks.len();
 
-        assert_eq!(comp_blocks.len(), n_blocks);
-        let comp_bytes: usize = comp_blocks.iter().map(|b| b.len()).sum();
+            // Timed GPU batch compression.
+            let t0 = Instant::now();
+            let comp_blocks =
+                try_compress_blocks_gpu(Backend::Metal, &blocks).expect("Metal GPU compress failed");
+            let enc_secs = t0.elapsed().as_secs_f64();
 
-        let payloads: Vec<(&[u8], usize)> = comp_blocks
-            .iter()
-            .zip(blocks.iter())
-            .map(|(c, orig)| (c.as_slice(), orig.len()))
-            .collect();
+            assert_eq!(comp_blocks.len(), n_blocks);
+            let comp_bytes: usize = comp_blocks.iter().map(|b| b.len()).sum();
 
-        // Timed GPU batch decompression.
-        let t1 = Instant::now();
-        let dec_blocks = try_decompress_blocks_gpu(Backend::Metal, &payloads)
-            .expect("Metal GPU decompress failed");
-        let dec_secs = t1.elapsed().as_secs_f64();
+            let payloads: Vec<(&[u8], usize)> = comp_blocks
+                .iter()
+                .zip(blocks.iter())
+                .map(|(c, orig)| (c.as_slice(), orig.len()))
+                .collect();
 
-        assert_eq!(dec_blocks.len(), n_blocks);
-        let mut dst = Vec::with_capacity(orig_bytes);
-        for (i, (orig, dec)) in blocks.iter().zip(dec_blocks.iter()).enumerate() {
-            assert_eq!(
-                dec.as_slice(),
-                *orig,
-                "bit-exact mismatch in GPU block {} (len={})",
-                i,
-                orig.len()
+            // Timed GPU batch decompression.
+            let t1 = Instant::now();
+            let dec_blocks = try_decompress_blocks_gpu(Backend::Metal, &payloads)
+                .expect("Metal GPU decompress failed");
+            let dec_secs = t1.elapsed().as_secs_f64();
+
+            assert_eq!(dec_blocks.len(), n_blocks);
+            let mut dst = Vec::with_capacity(orig_bytes);
+            for (i, (orig, dec)) in blocks.iter().zip(dec_blocks.iter()).enumerate() {
+                if dec.as_slice() != *orig {
+                    let pos = dec.iter().zip(orig.iter()).position(|(a, b)| a != b).unwrap_or(0);
+                    panic!(
+                        "bit-exact mismatch in GPU block {} (block_sz={}, len={}, comp_len={}) at byte {} (chunk {}, step {}): got {:?}, expected {:?}",
+                        i,
+                        block_sz,
+                        orig.len(),
+                        comp_blocks[i].len(),
+                        pos,
+                        pos / 256,
+                        pos % 256,
+                        &dec[pos..orig.len().min(pos + 16)],
+                        &orig[pos..orig.len().min(pos + 16)]
+                    );
+                }
+                dst.extend_from_slice(dec);
+            }
+            assert_eq!(dst, src, "100% bit-exact GPU round-trip failed");
+
+            let ratio_pct = (comp_bytes as f64) * 100.0 / (orig_bytes as f64);
+            let enc_mb_s = orig_mb / enc_secs;
+            let dec_mb_s = orig_mb / dec_secs;
+
+            println!(
+                "[Metal GPU SRAM] device={} | input={} ({:.2} MiB, {} x {}KiB blocks) | comp={} B ({:.2}%) | enc={:.2} MB/s ({:.1} ms) | dec={:.2} MB/s ({:.1} ms) | bit-exact=OK",
+                dev,
+                label,
+                orig_mb,
+                n_blocks,
+                block_sz / 1024,
+                comp_bytes,
+                ratio_pct,
+                enc_mb_s,
+                enc_secs * 1000.0,
+                dec_mb_s,
+                dec_secs * 1000.0
             );
-            dst.extend_from_slice(dec);
         }
-        assert_eq!(dst, src, "100% bit-exact GPU round-trip failed");
-
-        let ratio_pct = (comp_bytes as f64) * 100.0 / (orig_bytes as f64);
-        let orig_mb = (orig_bytes as f64) / (1024.0 * 1024.0);
-        let enc_mb_s = orig_mb / enc_secs;
-        let dec_mb_s = orig_mb / dec_secs;
-
-        println!(
-            "[Metal GPU Batch] device={} | input={} ({:.2} MiB, {} x 64KiB blocks) | comp={} B ({:.2}%) | enc={:.2} MB/s ({:.1} ms) | dec={:.2} MB/s ({:.1} ms) | bit-exact=OK",
-            dev,
-            label,
-            orig_mb,
-            n_blocks,
-            comp_bytes,
-            ratio_pct,
-            enc_mb_s,
-            enc_secs * 1000.0,
-            dec_mb_s,
-            dec_secs * 1000.0
-        );
     }
 }

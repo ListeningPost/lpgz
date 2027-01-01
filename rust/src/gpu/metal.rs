@@ -13,9 +13,8 @@ mod imp {
 
     const METAL_SHADER_SOURCE: &str = include_str!("../../../shaders/neon_fw.metal");
     const FE_TABLE_LEN: usize = 5 * 256 * 32; // 40,960 FP16 values
-    const FW_BLOCK_BYTES: usize = (256 + 1024 + 2048 + 1024 + 1024 + 2048) * 16; // 118,784 bytes
-    const SC_BYTES: usize = 512;
-    const SC_MAX_CHUNK_OUT: usize = 4 + 800 * 2; // 1,604 bytes worst-case per 512 B chunk
+    const SC_BYTES: usize = 256;
+    const SC_MAX_CHUNK_OUT: usize = 4 + 512 * 2; // 1,028 bytes worst-case per 256 B chunk
     const NS_UTF8_STRING_ENCODING: usize = 4;
     const MTL_RESOURCE_STORAGE_MODE_SHARED: usize = 0;
     const RTLD_LAZY: c_int = 0x1;
@@ -336,6 +335,13 @@ mod imp {
 
                 // Compile embedded MSL shader at runtime via newLibraryWithSource:options:error:
                 let src_ns = d.nsstring_from_str(METAL_SHADER_SOURCE);
+                let opts_cls = (d.objc_get_class)(b"MTLCompileOptions\0".as_ptr() as *const c_char);
+                let opts = d.msg0_id(opts_cls, d.sel(b"new\0"));
+                if !opts.is_null() {
+                    let set_bool: unsafe extern "C" fn(*mut c_void, *mut c_void, bool) =
+                        transmute(d.objc_msg_send);
+                    set_bool(opts, d.sel(b"setFastMathEnabled:\0"), false);
+                }
                 let mut err: *mut c_void = ptr::null_mut();
                 let new_lib: unsafe extern "C" fn(
                     *mut c_void,
@@ -348,9 +354,10 @@ mod imp {
                     device,
                     d.sel(b"newLibraryWithSource:options:error:\0"),
                     src_ns,
-                    ptr::null_mut(),
+                    opts,
                     &mut err,
                 );
+                d.release(opts);
                 d.release(src_ns);
 
                 if library.is_null() {
@@ -920,8 +927,6 @@ mod imp {
             total_out_cap = total_out_cap.checked_add(cap)?;
         }
 
-        let fw_total_bytes = n_blocks.checked_mul(FW_BLOCK_BYTES)?;
-
         unsafe {
             let b_in = d.new_buffer_with_length(ctx.device, total_in.max(4));
             let b_in_off = d.new_buffer_with_bytes(
@@ -942,7 +947,6 @@ mod imp {
             );
             let b_out_len =
                 d.new_buffer_with_length(ctx.device, n_blocks * std::mem::size_of::<u32>());
-            let b_fw = d.new_buffer_with_length(ctx.device, fw_total_bytes.max(16));
 
             if b_in.is_null()
                 || b_in_off.is_null()
@@ -950,7 +954,6 @@ mod imp {
                 || b_out.is_null()
                 || b_out_off.is_null()
                 || b_out_len.is_null()
-                || b_fw.is_null()
             {
                 d.release(b_in);
                 d.release(b_in_off);
@@ -958,7 +961,6 @@ mod imp {
                 d.release(b_out);
                 d.release(b_out_off);
                 d.release(b_out_len);
-                d.release(b_fw);
                 return None;
             }
 
@@ -985,7 +987,6 @@ mod imp {
                 d.release(b_out);
                 d.release(b_out_off);
                 d.release(b_out_len);
-                d.release(b_fw);
                 return None;
             }
 
@@ -1000,19 +1001,18 @@ mod imp {
             d.set_buffer(encoder, b_out, 3);
             d.set_buffer(encoder, b_out_off, 4);
             d.set_buffer(encoder, b_out_len, 5);
-            d.set_buffer(encoder, b_fw, 6);
             d.set_bytes(
                 encoder,
                 &n_blocks_u32 as *const u32 as *const c_void,
                 std::mem::size_of::<u32>(),
-                7,
+                6,
             );
 
-            // 1 SIMDgroup (32 threads) per independent block.
+            // 4 independent blocks per 32-thread SIMDgroup (8 lanes x 2 symbols/lane).
             d.dispatch_threadgroups(
                 encoder,
                 MTLSize {
-                    width: n_blocks,
+                    width: n_blocks.div_ceil(4),
                     height: 1,
                     depth: 1,
                 },
@@ -1053,7 +1053,6 @@ mod imp {
             d.release(b_out);
             d.release(b_out_off);
             d.release(b_out_len);
-            d.release(b_fw);
             result
         }
     }
@@ -1090,8 +1089,6 @@ mod imp {
             total_out = total_out.checked_add(orig_len)?;
         }
 
-        let fw_total_bytes = n_blocks.checked_mul(FW_BLOCK_BYTES)?;
-
         unsafe {
             let b_in = d.new_buffer_with_length(ctx.device, total_in.max(4));
             let b_in_off = d.new_buffer_with_bytes(
@@ -1115,7 +1112,6 @@ mod imp {
                 out_lens.as_ptr() as *const c_void,
                 n_blocks * std::mem::size_of::<u32>(),
             );
-            let b_fw = d.new_buffer_with_length(ctx.device, fw_total_bytes.max(16));
 
             if b_in.is_null()
                 || b_in_off.is_null()
@@ -1123,7 +1119,6 @@ mod imp {
                 || b_out.is_null()
                 || b_out_off.is_null()
                 || b_out_len.is_null()
-                || b_fw.is_null()
             {
                 d.release(b_in);
                 d.release(b_in_off);
@@ -1131,7 +1126,6 @@ mod imp {
                 d.release(b_out);
                 d.release(b_out_off);
                 d.release(b_out_len);
-                d.release(b_fw);
                 return None;
             }
 
@@ -1157,7 +1151,6 @@ mod imp {
                 d.release(b_out);
                 d.release(b_out_off);
                 d.release(b_out_len);
-                d.release(b_fw);
                 return None;
             }
 
@@ -1172,19 +1165,18 @@ mod imp {
             d.set_buffer(encoder, b_out, 3);
             d.set_buffer(encoder, b_out_off, 4);
             d.set_buffer(encoder, b_out_len, 5);
-            d.set_buffer(encoder, b_fw, 6);
             d.set_bytes(
                 encoder,
                 &n_blocks_u32 as *const u32 as *const c_void,
                 std::mem::size_of::<u32>(),
-                7,
+                6,
             );
 
-            // 1 SIMDgroup (32 threads) per independent block.
+            // 4 independent blocks per 32-thread SIMDgroup (8 lanes x 2 symbols/lane).
             d.dispatch_threadgroups(
                 encoder,
                 MTLSize {
-                    width: n_blocks,
+                    width: n_blocks.div_ceil(4),
                     height: 1,
                     depth: 1,
                 },
@@ -1222,7 +1214,6 @@ mod imp {
             d.release(b_out);
             d.release(b_out_off);
             d.release(b_out_len);
-            d.release(b_fw);
             result
         }
     }

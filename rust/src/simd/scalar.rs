@@ -321,11 +321,28 @@ pub(crate) fn update_i8_row_int(
     let lr = lr_q4 as i32;
     for i in 0..16 {
         let grad = (probs_q12[i] as i16).wrapping_sub(oh[i]);
-        let step = (((grad as i32) * lr) >> 12).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let step = (((grad as i32) * lr + 2048) >> 12).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         let r = row[i] as i16;
-        let decayed = r - (r >> 9);
-        let updated = decayed.saturating_sub(step);
+        let updated = r.saturating_sub(step);
         row[i] = updated.clamp(-127, 127) as i8;
+    }
+}
+
+#[inline]
+pub(crate) fn update_bias_row_int(
+    bias_q8: &mut [i16; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_bias_q8: i16,
+) {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let lr = lr_bias_q8 as i32;
+    for i in 0..16 {
+        let grad = (probs_q12[i] as i16).wrapping_sub(oh[i]);
+        let step = (((grad as i32) * lr + 2048) >> 12).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let b = bias_q8[i];
+        let decayed = b.wrapping_sub((((b as i32) + 128) >> 8) as i16);
+        bias_q8[i] = decayed.saturating_sub(step).clamp(-2048, 2048);
     }
 }
 

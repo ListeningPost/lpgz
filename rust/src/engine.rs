@@ -109,8 +109,6 @@ const RANS_L: u32 = 1 << 16;
 const N_FW: usize = 5;
 const N_FW_FAST: usize = 3;
 const N_HEADS: usize = N_FW + 1;
-const Q_SCALE: f32 = 24.0;
-const MIX_INV_SCALE: f32 = 1.0 / 384.0;
 
 // 5-layer Balanced / Max-Ratio table sizes (~340 KiB)
 const HI0_SZ: usize = 256;
@@ -147,14 +145,13 @@ const FAST_LO0_MASK: usize = FAST_LO0_SZ - 1;
 const FAST_LO1_MASK: usize = FAST_LO1_SZ - 1;
 const FAST_LO2_MASK: usize = FAST_LO2_SZ - 1;
 
-const LR_FW: [f32; N_FW] = [0.65, 0.90, 1.15, 1.35, 1.00];
-const WD_FW: f32 = 0.0020;
+const LR_FW_INT: [i16; N_FW] = [16, 22, 28, 32, 24];
+const LR_BIAS_Q8: i16 = 2;
 const LR_GATE: f32 = 0.012;
 const WD_GATE: f32 = 0.001;
 const L1_GATE: f32 = 0.003;
-const LR_BIAS: f32 = 0.005;
 
-const FAST_SKIP_THRESH: u32 = 2800;
+const FAST_SKIP_THRESH: u32 = 3650;
 const FAST_BB_WARMUP: usize = 64;
 const BALANCED_SKIP_THRESH: u32 = 3880;
 const BALANCED_BB_WARMUP: usize = 128;
@@ -172,7 +169,7 @@ const LPZF_HEADER_LEN: usize = 24;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum NeuralTier {
-    /// Levels 1..=3: 3-layer L1/L2-resident (~132 KiB/worker), SKIP_THRESH=2800, BB_WARMUP=64.
+    /// Levels 1..=3: 3-layer L1/L2-resident (~132 KiB/worker), SKIP_THRESH=3650, BB_WARMUP=64.
     Fast = 0,
     /// Levels 4..=9: 5-layer (~340 KiB/worker), SKIP_THRESH=3880, BB_WARMUP=128.
     Balanced = 1,
@@ -282,69 +279,32 @@ pub fn crc32(data: &[u8]) -> u32 {
     c ^ 0xFFFF_FFFF
 }
 
-/* ============================== Fast 3-Layer Mixer ============================== */
+/* ============================== Backbone Warm-Up Helpers ============================== */
 
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn mix_fw_3_i8_to_f32_neon(
-    rows: [&[i8; 16]; 3],
-    gw: [i8; 3],
-    bias: &[f32; 16],
-) -> [f32; 16] {
-    use std::arch::aarch64::*;
-    let v0 = vld1q_s8(rows[0].as_ptr());
-    let v1 = vld1q_s8(rows[1].as_ptr());
-    let v2 = vld1q_s8(rows[2].as_ptr());
-
-    let vq0 = vdupq_n_s8(gw[0]);
-    let vq1 = vdupq_n_s8(gw[1]);
-    let vq2 = vdupq_n_s8(gw[2]);
-
-    let mut a0 = vmull_s8(vget_low_s8(v0), vget_low_s8(vq0));
-    let mut a1 = vmull_high_s8(v0, vq0);
-    a0 = vmlal_s8(a0, vget_low_s8(v1), vget_low_s8(vq1));
-    a1 = vmlal_high_s8(a1, v1, vq1);
-    a0 = vmlal_s8(a0, vget_low_s8(v2), vget_low_s8(vq2));
-    a1 = vmlal_high_s8(a1, v2, vq2);
-
-    let vscale = vdupq_n_f32(MIX_INV_SCALE);
-    let f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a0))), vscale);
-    let f1 = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(a0)), vscale);
-    let f2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a1))), vscale);
-    let f3 = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(a1)), vscale);
-
-    let mut out = [0.0f32; 16];
-    let bp = bias.as_ptr();
-    let op = out.as_mut_ptr();
-    vst1q_f32(op, vaddq_f32(vld1q_f32(bp), f0));
-    vst1q_f32(op.add(4), vaddq_f32(vld1q_f32(bp.add(4)), f1));
-    vst1q_f32(op.add(8), vaddq_f32(vld1q_f32(bp.add(8)), f2));
-    vst1q_f32(op.add(12), vaddq_f32(vld1q_f32(bp.add(12)), f3));
-    out
+/// Adds scaled f32 backbone logits into Q8 INT16 logits (called only during warm-up steps).
+#[inline(always)]
+fn add_bb_logits_q8(dst_q8: &mut [i16; 16], src: &[f32; 16], w0: f32) {
+    let scale = w0 * 256.0;
+    for i in 0..16 {
+        let add = (src[i] * scale) as i32;
+        let v = (dst_q8[i] as i32 + add).clamp(i16::MIN as i32, i16::MAX as i32);
+        dst_q8[i] = v as i16;
+    }
 }
 
-/// Mixes 3 INT8 fast-weight rows (16 elements each) with gate weights `gw` (0..=50),
-/// scales by 1/384, and adds `bias`. Bit-identical across NEON and scalar.
-#[inline]
-fn mix_fw_3_i8_to_f32(rows: [&[i8; 16]; 3], gw: [i8; 3], bias: &[f32; 16]) -> [f32; 16] {
-    #[cfg(target_arch = "aarch64")]
-    {
-        unsafe { mix_fw_3_i8_to_f32_neon(rows, gw, bias) }
+/// Deterministic tree-reduced dot product of Q12 cross-entropy gradient and f32 backbone logits.
+#[inline(always)]
+fn dot_grad_f32_q12(probs_q12: &[u16; 16], sym: usize, l: &[f32; 16]) -> f32 {
+    let mut prod = [0.0f32; 16];
+    for i in 0..16 {
+        let gi = (probs_q12[i] as f32) * (1.0 / 4096.0) - if i == sym { 1.0 } else { 0.0 };
+        prod[i] = gi * l[i];
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let mut out = [0.0f32; 16];
-        let g0 = gw[0] as i16;
-        let g1 = gw[1] as i16;
-        let g2 = gw[2] as i16;
-        for i in 0..16 {
-            let mut a = (rows[0][i] as i16) * g0;
-            a += (rows[1][i] as i16) * g1;
-            a += (rows[2][i] as i16) * g2;
-            out[i] = bias[i] + (a as f32) * MIX_INV_SCALE;
-        }
-        out
-    }
+    let s0 = (prod[0] + prod[8]) + (prod[4] + prod[12]);
+    let s1 = (prod[1] + prod[9]) + (prod[5] + prod[13]);
+    let s2 = (prod[2] + prod[10]) + (prod[6] + prod[14]);
+    let s3 = (prod[3] + prod[11]) + (prod[7] + prod[15]);
+    (s0 + s2) + (s1 + s3)
 }
 
 /* ============================== Public Options & Context ============================== */
@@ -411,8 +371,8 @@ struct FWState {
     lo4: Box<[[i8; 16]]>,
     w_hi: [f32; N_HEADS],
     w_lo: [f32; N_HEADS],
-    bias_hi: [f32; 16],
-    bias_lo: [f32; 16],
+    bias_hi_q8: [i16; 16],
+    bias_lo_q8: [i16; 16],
 }
 
 impl FWState {
@@ -431,8 +391,8 @@ impl FWState {
                 lo4: Box::new([]),
                 w_hi: [0.35, 0.15, 0.15, 0.15, 0.0, 0.0],
                 w_lo: [0.35, 0.15, 0.15, 0.15, 0.0, 0.0],
-                bias_hi: [0.0; 16],
-                bias_lo: [0.0; 16],
+                bias_hi_q8: [0; 16],
+                bias_lo_q8: [0; 16],
             },
             NeuralTier::Balanced | NeuralTier::MaxRatio => Self {
                 hi0: vec![[0i8; 16]; HI0_SZ].into_boxed_slice(),
@@ -447,8 +407,8 @@ impl FWState {
                 lo4: vec![[0i8; 16]; LO4_SZ].into_boxed_slice(),
                 w_hi: [0.35, 0.10, 0.10, 0.10, 0.10, 0.10],
                 w_lo: [0.35, 0.10, 0.10, 0.10, 0.10, 0.10],
-                bias_hi: [0.0; 16],
-                bias_lo: [0.0; 16],
+                bias_hi_q8: [0; 16],
+                bias_lo_q8: [0; 16],
             },
         }
     }
@@ -490,8 +450,8 @@ impl FWState {
         self.lo0[..FAST_LO0_SZ].fill([0; 16]);
         self.lo1[..FAST_LO1_SZ].fill([0; 16]);
         self.lo2[..FAST_LO2_SZ].fill([0; 16]);
-        self.bias_hi = [0.0; 16];
-        self.bias_lo = [0.0; 16];
+        self.bias_hi_q8 = [0; 16];
+        self.bias_lo_q8 = [0; 16];
         self.w_hi = [0.35, 0.15, 0.15, 0.15, 0.0, 0.0];
         self.w_lo = [0.35, 0.15, 0.15, 0.15, 0.0, 0.0];
     }
@@ -508,8 +468,8 @@ impl FWState {
         self.lo2.fill([0; 16]);
         self.lo3.fill([0; 16]);
         self.lo4.fill([0; 16]);
-        self.bias_hi = [0.0; 16];
-        self.bias_lo = [0.0; 16];
+        self.bias_hi_q8 = [0; 16];
+        self.bias_lo_q8 = [0; 16];
         self.w_hi = [0.35, 0.10, 0.10, 0.10, 0.10, 0.10];
         self.w_lo = [0.35, 0.10, 0.10, 0.10, 0.10, 0.10];
     }
@@ -733,10 +693,7 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
     ];
     let mut h8 = [0u64; 4];
 
-    let decay = 1.0f32 - WD_FW;
-    let lr0 = LR_FW[0] * Q_SCALE;
-    let lr1 = LR_FW[1] * Q_SCALE;
-    let lr2 = LR_FW[2] * Q_SCALE;
+    let [lr0, lr1, lr2, _, _] = LR_FW_INT;
 
     let mut ctx3 = [[0u32; N_FW_FAST]; 4];
     let mut bb_h = [[0.0f32; 32]; 4];
@@ -746,8 +703,8 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
     let mut r_lo = [[[0i8; 16]; N_FW_FAST]; 4];
     let mut slot_hi = [[0usize; N_FW_FAST]; 4];
     let mut slot_lo = [[0usize; N_FW_FAST]; 4];
-    let mut m = [[0.0f32; 16]; 4];
-    let mut pf = [[0.0625f32; 16]; 4];
+    let mut m_q8 = [[0i16; 16]; 4];
+    let mut probs_q12 = [[256u16; 16]; 4];
     let mut cum = [[0u16; 17]; 4];
 
     let mut sc_start = 0usize;
@@ -830,7 +787,7 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                     if run_bb {
                         bb_h_computed = true;
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         unsafe {
                             *ctx.sym_buf[s].get_unchecked_mut(j * 2) =
@@ -857,8 +814,19 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                                         ctx.fw.hi2.get_unchecked(s2),
                                     )
                                 };
-                                m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwh, &ctx.fw.bias_hi);
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::mix_fw_3_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    &gwh,
+                                    &ctx.fw.bias_hi_q8,
+                                    &mut m_q8[s],
+                                );
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -876,7 +844,14 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2];
                             }
-                            m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwh, &ctx.fw.bias_hi);
+                            simd::mix_fw_3_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                &gwh,
+                                &ctx.fw.bias_hi_q8,
+                                &mut m_q8[s],
+                            );
                             if run_bb {
                                 let h = h8[s];
                                 bb.forward_hi(
@@ -887,9 +862,9 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                                     &mut bb_h[s],
                                     &mut bb_lg_hi[s],
                                 );
-                                simd::add_scaled_16(&mut m[s], &bb_lg_hi[s], w0_hi);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -910,7 +885,7 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                     }
                 }
 
-                // Recompute exact pre-update pf[s] only on rare surprise hits needing SGD.
+                // Recompute exact pre-update probs_q12[s] only on rare surprise hits needing SGD.
                 for s in 0..4 {
                     if hit[s] && freq[s] <= FAST_SKIP_THRESH {
                         let [s0, s1, s2] = slot_hi[s];
@@ -921,9 +896,17 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                                 ctx.fw.hi2.get_unchecked(s2),
                             )
                         };
-                        let ms = mix_fw_3_i8_to_f32([v0, v1, v2], gwh, &ctx.fw.bias_hi);
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_3_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            &gwh,
+                            &ctx.fw.bias_hi_q8,
+                            &mut ms_q8,
+                        );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -932,21 +915,25 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                 for s in 0..4 {
                     if freq[s] <= FAST_SKIP_THRESH || upd_gate {
                         updated_hi = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(hi[s]) -= 1.0 };
+                        let sym = hi[s];
                         if active_hi {
-                            simd::update_bias_row(&mut ctx.fw.bias_hi, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_hi_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_hi[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_hi[s]);
                                 ctx.fw.w_hi[0] = (ctx.fw.w_hi[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = simd::dot_f32_i8_16(&g, &r_hi[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -955,23 +942,23 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
                             }
                         }
@@ -1045,7 +1032,7 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                             bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                         }
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         unsafe {
                             *ctx.sym_buf[s].get_unchecked_mut(j * 2 + 1) =
@@ -1072,8 +1059,19 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                                         ctx.fw.lo2.get_unchecked(s2),
                                     )
                                 };
-                                m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwl, &ctx.fw.bias_lo);
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::mix_fw_3_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    &gwl,
+                                    &ctx.fw.bias_lo_q8,
+                                    &mut m_q8[s],
+                                );
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -1091,12 +1089,19 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2];
                             }
-                            m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwl, &ctx.fw.bias_lo);
+                            simd::mix_fw_3_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                &gwl,
+                                &ctx.fw.bias_lo_q8,
+                                &mut m_q8[s],
+                            );
                             if run_bb {
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
-                                simd::add_scaled_16(&mut m[s], &bb_lg_lo[s], w0_lo);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
@@ -1124,9 +1129,17 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                                 ctx.fw.lo2.get_unchecked(s2),
                             )
                         };
-                        let ms = mix_fw_3_i8_to_f32([v0, v1, v2], gwl, &ctx.fw.bias_lo);
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_3_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            &gwl,
+                            &ctx.fw.bias_lo_q8,
+                            &mut ms_q8,
+                        );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1135,21 +1148,25 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                 for s in 0..4 {
                     if freq[s] <= FAST_SKIP_THRESH || upd_gate {
                         updated_lo = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(lo[s]) -= 1.0 };
+                        let sym = lo[s];
                         if active_lo {
-                            simd::update_bias_row(&mut ctx.fw.bias_lo, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_lo_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_lo[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_lo[s]);
                                 ctx.fw.w_lo[0] = (ctx.fw.w_lo[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = simd::dot_f32_i8_16(&g, &r_lo[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1158,23 +1175,23 @@ fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &m
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
                             }
                         }
@@ -1233,10 +1250,7 @@ fn decompress_block_fast(
     let mut pos = 1 + rem;
     let mut h8 = [0u64; 4];
 
-    let decay = 1.0f32 - WD_FW;
-    let lr0 = LR_FW[0] * Q_SCALE;
-    let lr1 = LR_FW[1] * Q_SCALE;
-    let lr2 = LR_FW[2] * Q_SCALE;
+    let [lr0, lr1, lr2, _, _] = LR_FW_INT;
 
     let mut ctx3 = [[0u32; N_FW_FAST]; 4];
     let mut bb_h = [[0.0f32; 32]; 4];
@@ -1246,8 +1260,8 @@ fn decompress_block_fast(
     let mut r_lo = [[[0i8; 16]; N_FW_FAST]; 4];
     let mut slot_hi = [[0usize; N_FW_FAST]; 4];
     let mut slot_lo = [[0usize; N_FW_FAST]; 4];
-    let mut m = [[0.0f32; 16]; 4];
-    let mut pf = [[0.0625f32; 16]; 4];
+    let mut m_q8 = [[0i16; 16]; 4];
+    let mut probs_q12 = [[256u16; 16]; 4];
     let mut cum = [[0u16; 17]; 4];
 
     let mut sc_start = 0usize;
@@ -1355,7 +1369,7 @@ fn decompress_block_fast(
                     if run_bb {
                         bb_h_computed = true;
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
@@ -1383,8 +1397,19 @@ fn decompress_block_fast(
                                         ctx.fw.hi2.get_unchecked(s2),
                                     )
                                 };
-                                m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwh, &ctx.fw.bias_hi);
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::mix_fw_3_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    &gwh,
+                                    &ctx.fw.bias_hi_q8,
+                                    &mut m_q8[s],
+                                );
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -1402,7 +1427,14 @@ fn decompress_block_fast(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2];
                             }
-                            m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwh, &ctx.fw.bias_hi);
+                            simd::mix_fw_3_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                &gwh,
+                                &ctx.fw.bias_hi_q8,
+                                &mut m_q8[s],
+                            );
                             if run_bb {
                                 let h = h8[s];
                                 bb.forward_hi(
@@ -1413,9 +1445,9 @@ fn decompress_block_fast(
                                     &mut bb_h[s],
                                     &mut bb_lg_hi[s],
                                 );
-                                simd::add_scaled_16(&mut m[s], &bb_lg_hi[s], w0_hi);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -1448,9 +1480,17 @@ fn decompress_block_fast(
                                 ctx.fw.hi2.get_unchecked(s2),
                             )
                         };
-                        let ms = mix_fw_3_i8_to_f32([v0, v1, v2], gwh, &ctx.fw.bias_hi);
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_3_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            &gwh,
+                            &ctx.fw.bias_hi_q8,
+                            &mut ms_q8,
+                        );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1459,21 +1499,25 @@ fn decompress_block_fast(
                 for s in 0..4 {
                     if freq[s] <= FAST_SKIP_THRESH || upd_gate {
                         updated_hi = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(hi[s]) -= 1.0 };
+                        let sym = hi[s];
                         if active_hi {
-                            simd::update_bias_row(&mut ctx.fw.bias_hi, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_hi_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_hi[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_hi[s]);
                                 ctx.fw.w_hi[0] = (ctx.fw.w_hi[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = simd::dot_f32_i8_16(&g, &r_hi[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1482,23 +1526,23 @@ fn decompress_block_fast(
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
                             }
                         }
@@ -1573,7 +1617,7 @@ fn decompress_block_fast(
                             bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                         }
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
@@ -1601,8 +1645,19 @@ fn decompress_block_fast(
                                         ctx.fw.lo2.get_unchecked(s2),
                                     )
                                 };
-                                m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwl, &ctx.fw.bias_lo);
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::mix_fw_3_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    &gwl,
+                                    &ctx.fw.bias_lo_q8,
+                                    &mut m_q8[s],
+                                );
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -1620,12 +1675,19 @@ fn decompress_block_fast(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2];
                             }
-                            m[s] = mix_fw_3_i8_to_f32([v0, v1, v2], gwl, &ctx.fw.bias_lo);
+                            simd::mix_fw_3_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                &gwl,
+                                &ctx.fw.bias_lo_q8,
+                                &mut m_q8[s],
+                            );
                             if run_bb {
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
-                                simd::add_scaled_16(&mut m[s], &bb_lg_lo[s], w0_lo);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
@@ -1655,9 +1717,17 @@ fn decompress_block_fast(
                                 ctx.fw.lo2.get_unchecked(s2),
                             )
                         };
-                        let ms = mix_fw_3_i8_to_f32([v0, v1, v2], gwl, &ctx.fw.bias_lo);
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_3_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            &gwl,
+                            &ctx.fw.bias_lo_q8,
+                            &mut ms_q8,
+                        );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1666,21 +1736,25 @@ fn decompress_block_fast(
                 for s in 0..4 {
                     if freq[s] <= FAST_SKIP_THRESH || upd_gate {
                         updated_lo = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(lo[s]) -= 1.0 };
+                        let sym = lo[s];
                         if active_lo {
-                            simd::update_bias_row(&mut ctx.fw.bias_lo, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_lo_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_lo[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_lo[s]);
                                 ctx.fw.w_lo[0] = (ctx.fw.w_lo[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = simd::dot_f32_i8_16(&g, &r_lo[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1689,23 +1763,23 @@ fn decompress_block_fast(
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
                             }
                         }
@@ -1769,12 +1843,7 @@ fn compress_block_5layer(
     ];
     let mut h8 = [0u64; 4];
 
-    let decay = 1.0f32 - WD_FW;
-    let lr0 = LR_FW[0] * Q_SCALE;
-    let lr1 = LR_FW[1] * Q_SCALE;
-    let lr2 = LR_FW[2] * Q_SCALE;
-    let lr3 = LR_FW[3] * Q_SCALE;
-    let lr4 = LR_FW[4] * Q_SCALE;
+    let [lr0, lr1, lr2, lr3, lr4] = LR_FW_INT;
 
     let mut ctx5 = [[0u32; N_FW]; 4];
     let mut bb_h = [[0.0f32; 32]; 4];
@@ -1784,8 +1853,8 @@ fn compress_block_5layer(
     let mut r_lo = [[[0i8; 16]; N_FW]; 4];
     let mut slot_hi = [[0usize; N_FW]; 4];
     let mut slot_lo = [[0usize; N_FW]; 4];
-    let mut m = [[0.0f32; 16]; 4];
-    let mut pf = [[0.0625f32; 16]; 4];
+    let mut m_q8 = [[0i16; 16]; 4];
+    let mut probs_q12 = [[256u16; 16]; 4];
     let mut cum = [[0u16; 17]; 4];
 
     let mut sc_start = 0usize;
@@ -1871,7 +1940,7 @@ fn compress_block_5layer(
                     if run_bb {
                         bb_h_computed = true;
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         unsafe {
                             *ctx.sym_buf[s].get_unchecked_mut(j * 2) =
@@ -1902,12 +1971,21 @@ fn compress_block_5layer(
                                         ctx.fw.hi4.get_unchecked(s4),
                                     )
                                 };
-                                m[s] = simd::mix_fw_5_i8_to_f32(
-                                    [v0, v1, v2, v3, v4],
-                                    gwh,
-                                    &ctx.fw.bias_hi,
+                                simd::mix_fw_5_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    v3,
+                                    v4,
+                                    &gwh,
+                                    &ctx.fw.bias_hi_q8,
+                                    &mut m_q8[s],
                                 );
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -1927,10 +2005,15 @@ fn compress_block_5layer(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            m[s] = simd::mix_fw_5_i8_to_f32(
-                                [v0, v1, v2, v3, v4],
-                                gwh,
-                                &ctx.fw.bias_hi,
+                            simd::mix_fw_5_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                v3,
+                                v4,
+                                &gwh,
+                                &ctx.fw.bias_hi_q8,
+                                &mut m_q8[s],
                             );
                             if run_bb {
                                 let h = h8[s];
@@ -1942,9 +2025,9 @@ fn compress_block_5layer(
                                     &mut bb_h[s],
                                     &mut bb_lg_hi[s],
                                 );
-                                simd::add_scaled_16(&mut m[s], &bb_lg_hi[s], w0_hi);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -1977,13 +2060,19 @@ fn compress_block_5layer(
                                 ctx.fw.hi4.get_unchecked(s4),
                             )
                         };
-                        let ms = simd::mix_fw_5_i8_to_f32(
-                            [v0, v1, v2, v3, v4],
-                            gwh,
-                            &ctx.fw.bias_hi,
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_5_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            v3,
+                            v4,
+                            &gwh,
+                            &ctx.fw.bias_hi_q8,
+                            &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1992,21 +2081,25 @@ fn compress_block_5layer(
                 for s in 0..4 {
                     if freq[s] <= skip_thresh || upd_gate {
                         updated_hi = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(hi[s]) -= 1.0 };
+                        let sym = hi[s];
                         if active_hi {
-                            simd::update_bias_row(&mut ctx.fw.bias_hi, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_hi_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_hi[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_hi[s]);
                                 ctx.fw.w_hi[0] = (ctx.fw.w_hi[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = simd::dot_f32_i8_16(&g, &r_hi[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -2015,35 +2108,35 @@ fn compress_block_5layer(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi3.get_unchecked_mut(slot_hi[s][3]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr3,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi4.get_unchecked_mut(slot_hi[s][4]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr4,
-                                    decay,
                                 );
                             }
                         }
@@ -2122,7 +2215,7 @@ fn compress_block_5layer(
                             bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                         }
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         unsafe {
                             *ctx.sym_buf[s].get_unchecked_mut(j * 2 + 1) =
@@ -2153,12 +2246,21 @@ fn compress_block_5layer(
                                         ctx.fw.lo4.get_unchecked(s4),
                                     )
                                 };
-                                m[s] = simd::mix_fw_5_i8_to_f32(
-                                    [v0, v1, v2, v3, v4],
-                                    gwl,
-                                    &ctx.fw.bias_lo,
+                                simd::mix_fw_5_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    v3,
+                                    v4,
+                                    &gwl,
+                                    &ctx.fw.bias_lo_q8,
+                                    &mut m_q8[s],
                                 );
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -2178,16 +2280,21 @@ fn compress_block_5layer(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            m[s] = simd::mix_fw_5_i8_to_f32(
-                                [v0, v1, v2, v3, v4],
-                                gwl,
-                                &ctx.fw.bias_lo,
+                            simd::mix_fw_5_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                v3,
+                                v4,
+                                &gwl,
+                                &ctx.fw.bias_lo_q8,
+                                &mut m_q8[s],
                             );
                             if run_bb {
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
-                                simd::add_scaled_16(&mut m[s], &bb_lg_lo[s], w0_lo);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
@@ -2217,13 +2324,19 @@ fn compress_block_5layer(
                                 ctx.fw.lo4.get_unchecked(s4),
                             )
                         };
-                        let ms = simd::mix_fw_5_i8_to_f32(
-                            [v0, v1, v2, v3, v4],
-                            gwl,
-                            &ctx.fw.bias_lo,
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_5_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            v3,
+                            v4,
+                            &gwl,
+                            &ctx.fw.bias_lo_q8,
+                            &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -2232,21 +2345,25 @@ fn compress_block_5layer(
                 for s in 0..4 {
                     if freq[s] <= skip_thresh || upd_gate {
                         updated_lo = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(lo[s]) -= 1.0 };
+                        let sym = lo[s];
                         if active_lo {
-                            simd::update_bias_row(&mut ctx.fw.bias_lo, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_lo_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_lo[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_lo[s]);
                                 ctx.fw.w_lo[0] = (ctx.fw.w_lo[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = simd::dot_f32_i8_16(&g, &r_lo[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -2255,35 +2372,35 @@ fn compress_block_5layer(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo3.get_unchecked_mut(slot_lo[s][3]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr3,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo4.get_unchecked_mut(slot_lo[s][4]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr4,
-                                    decay,
                                 );
                             }
                         }
@@ -2344,12 +2461,7 @@ fn decompress_block_5layer(
     let mut pos = 1 + rem;
     let mut h8 = [0u64; 4];
 
-    let decay = 1.0f32 - WD_FW;
-    let lr0 = LR_FW[0] * Q_SCALE;
-    let lr1 = LR_FW[1] * Q_SCALE;
-    let lr2 = LR_FW[2] * Q_SCALE;
-    let lr3 = LR_FW[3] * Q_SCALE;
-    let lr4 = LR_FW[4] * Q_SCALE;
+    let [lr0, lr1, lr2, lr3, lr4] = LR_FW_INT;
 
     let mut ctx5 = [[0u32; N_FW]; 4];
     let mut bb_h = [[0.0f32; 32]; 4];
@@ -2359,8 +2471,8 @@ fn decompress_block_5layer(
     let mut r_lo = [[[0i8; 16]; N_FW]; 4];
     let mut slot_hi = [[0usize; N_FW]; 4];
     let mut slot_lo = [[0usize; N_FW]; 4];
-    let mut m = [[0.0f32; 16]; 4];
-    let mut pf = [[0.0625f32; 16]; 4];
+    let mut m_q8 = [[0i16; 16]; 4];
+    let mut probs_q12 = [[256u16; 16]; 4];
     let mut cum = [[0u16; 17]; 4];
 
     let mut sc_start = 0usize;
@@ -2471,7 +2583,7 @@ fn decompress_block_5layer(
                     if run_bb {
                         bb_h_computed = true;
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
@@ -2503,12 +2615,21 @@ fn decompress_block_5layer(
                                         ctx.fw.hi4.get_unchecked(s4),
                                     )
                                 };
-                                m[s] = simd::mix_fw_5_i8_to_f32(
-                                    [v0, v1, v2, v3, v4],
-                                    gwh,
-                                    &ctx.fw.bias_hi,
+                                simd::mix_fw_5_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    v3,
+                                    v4,
+                                    &gwh,
+                                    &ctx.fw.bias_hi_q8,
+                                    &mut m_q8[s],
                                 );
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -2528,10 +2649,15 @@ fn decompress_block_5layer(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            m[s] = simd::mix_fw_5_i8_to_f32(
-                                [v0, v1, v2, v3, v4],
-                                gwh,
-                                &ctx.fw.bias_hi,
+                            simd::mix_fw_5_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                v3,
+                                v4,
+                                &gwh,
+                                &ctx.fw.bias_hi_q8,
+                                &mut m_q8[s],
                             );
                             if run_bb {
                                 let h = h8[s];
@@ -2543,9 +2669,9 @@ fn decompress_block_5layer(
                                     &mut bb_h[s],
                                     &mut bb_lg_hi[s],
                                 );
-                                simd::add_scaled_16(&mut m[s], &bb_lg_hi[s], w0_hi);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -2580,13 +2706,19 @@ fn decompress_block_5layer(
                                 ctx.fw.hi4.get_unchecked(s4),
                             )
                         };
-                        let ms = simd::mix_fw_5_i8_to_f32(
-                            [v0, v1, v2, v3, v4],
-                            gwh,
-                            &ctx.fw.bias_hi,
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_5_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            v3,
+                            v4,
+                            &gwh,
+                            &ctx.fw.bias_hi_q8,
+                            &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -2595,21 +2727,25 @@ fn decompress_block_5layer(
                 for s in 0..4 {
                     if freq[s] <= skip_thresh || upd_gate {
                         updated_hi = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(hi[s]) -= 1.0 };
+                        let sym = hi[s];
                         if active_hi {
-                            simd::update_bias_row(&mut ctx.fw.bias_hi, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_hi_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_hi[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_hi[s]);
                                 ctx.fw.w_hi[0] = (ctx.fw.w_hi[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = simd::dot_f32_i8_16(&g, &r_hi[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -2618,35 +2754,35 @@ fn decompress_block_5layer(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi3.get_unchecked_mut(slot_hi[s][3]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr3,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.hi4.get_unchecked_mut(slot_hi[s][4]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr4,
-                                    decay,
                                 );
                             }
                         }
@@ -2726,7 +2862,7 @@ fn decompress_block_5layer(
                             bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                         }
                     }
-                    pf = [[0.0625f32; 16]; 4];
+                    probs_q12 = [[256u16; 16]; 4];
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
@@ -2758,12 +2894,21 @@ fn decompress_block_5layer(
                                         ctx.fw.lo4.get_unchecked(s4),
                                     )
                                 };
-                                m[s] = simd::mix_fw_5_i8_to_f32(
-                                    [v0, v1, v2, v3, v4],
-                                    gwl,
-                                    &ctx.fw.bias_lo,
+                                simd::mix_fw_5_i8_to_i16(
+                                    v0,
+                                    v1,
+                                    v2,
+                                    v3,
+                                    v4,
+                                    &gwl,
+                                    &ctx.fw.bias_lo_q8,
+                                    &mut m_q8[s],
                                 );
-                                simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                                simd::softmax_quantize_i16(
+                                    &m_q8[s],
+                                    &mut probs_q12[s],
+                                    &mut cum[s],
+                                );
                                 entry.tag = tag;
                                 entry.cum = cum[s];
                             }
@@ -2783,16 +2928,21 @@ fn decompress_block_5layer(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            m[s] = simd::mix_fw_5_i8_to_f32(
-                                [v0, v1, v2, v3, v4],
-                                gwl,
-                                &ctx.fw.bias_lo,
+                            simd::mix_fw_5_i8_to_i16(
+                                v0,
+                                v1,
+                                v2,
+                                v3,
+                                v4,
+                                &gwl,
+                                &ctx.fw.bias_lo_q8,
+                                &mut m_q8[s],
                             );
                             if run_bb {
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
-                                simd::add_scaled_16(&mut m[s], &bb_lg_lo[s], w0_lo);
+                                add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            simd::softmax_quantize(&m[s], &mut pf[s], &mut cum[s]);
+                            simd::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
@@ -2824,13 +2974,19 @@ fn decompress_block_5layer(
                                 ctx.fw.lo4.get_unchecked(s4),
                             )
                         };
-                        let ms = simd::mix_fw_5_i8_to_f32(
-                            [v0, v1, v2, v3, v4],
-                            gwl,
-                            &ctx.fw.bias_lo,
+                        let mut ms_q8 = [0i16; 16];
+                        simd::mix_fw_5_i8_to_i16(
+                            v0,
+                            v1,
+                            v2,
+                            v3,
+                            v4,
+                            &gwl,
+                            &ctx.fw.bias_lo_q8,
+                            &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        simd::softmax_quantize(&ms, &mut pf[s], &mut dummy_cum);
+                        simd::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -2839,21 +2995,25 @@ fn decompress_block_5layer(
                 for s in 0..4 {
                     if freq[s] <= skip_thresh || upd_gate {
                         updated_lo = true;
-                        let mut g = pf[s];
-                        unsafe { *g.get_unchecked_mut(lo[s]) -= 1.0 };
+                        let sym = lo[s];
                         if active_lo {
-                            simd::update_bias_row(&mut ctx.fw.bias_lo, &g, LR_BIAS, 0.995);
+                            simd::update_bias_row_int(
+                                &mut ctx.fw.bias_lo_q8,
+                                &probs_q12[s],
+                                sym,
+                                LR_BIAS_Q8,
+                            );
                         }
                         if upd_gate {
                             if run_bb {
-                                let d = simd::dot_f32_16(&g, &bb_lg_lo[s]);
+                                let d = dot_grad_f32_q12(&probs_q12[s], sym, &bb_lg_lo[s]);
                                 ctx.fw.w_lo[0] = (ctx.fw.w_lo[0] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = simd::dot_f32_i8_16(&g, &r_lo[s][k]);
+                                let d = simd::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -2862,35 +3022,35 @@ fn decompress_block_5layer(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr0,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr1,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr2,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo3.get_unchecked_mut(slot_lo[s][3]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr3,
-                                    decay,
                                 );
-                                simd::update_i8_row(
+                                simd::update_i8_row_int(
                                     ctx.fw.lo4.get_unchecked_mut(slot_lo[s][4]),
-                                    &g,
+                                    &probs_q12[s],
+                                    sym,
                                     lr4,
-                                    decay,
                                 );
                             }
                         }

@@ -21,6 +21,7 @@ use crate::model::Model;
 
 /// Mixes 5 INT8 fast-weight rows (16 elements each) with gate weights `gw` (0..=50),
 /// scales by 1/256, and adds `bias`.
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn mix_fw_5_i8_to_f32(
     rows: [&[i8; 16]; 5],
@@ -43,6 +44,7 @@ pub(crate) fn mix_fw_5_i8_to_f32(
 }
 
 /// Computes `dst[i] = dst[i] + src[i] * w` for `i in 0..16`.
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn add_scaled_16(dst: &mut [f32; 16], src: &[f32; 16], w: f32) {
     #[cfg(target_arch = "aarch64")]
@@ -107,6 +109,7 @@ pub(crate) fn backbone_forward_lo(
 }
 
 /// Fast softmax + quantization to PREC=12 (TFREQ=4096) cumulative frequency table.
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn softmax_quantize(logits: &[f32; 16], probs: &mut [f32; 16], cum: &mut [u16; 17]) {
     #[cfg(target_arch = "aarch64")]
@@ -141,6 +144,7 @@ pub(crate) fn rans_find_sym(cum: &[u16; 17], v: u32) -> usize {
 }
 
 /// 16-element dot product of two f32 vectors using fixed tree-reduction order.
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn dot_f32_16(g: &[f32; 16], l: &[f32; 16]) -> f32 {
     #[cfg(target_arch = "aarch64")]
@@ -158,6 +162,7 @@ pub(crate) fn dot_f32_16(g: &[f32; 16], l: &[f32; 16]) -> f32 {
 }
 
 /// 16-element dot product of an f32 gradient vector and an INT8 Q3.4 row (scaled by 1/16).
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn dot_f32_i8_16(g: &[f32; 16], v: &[i8; 16]) -> f32 {
     #[cfg(target_arch = "aarch64")]
@@ -175,6 +180,7 @@ pub(crate) fn dot_f32_i8_16(g: &[f32; 16], v: &[i8; 16]) -> f32 {
 }
 
 /// Online-SGD update of a 16-element INT8 fast-weight row with ties-to-even rounding and saturation.
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn update_i8_row(row: &mut [i8; 16], g: &[f32; 16], lr_q: f32, decay: f32) {
     #[cfg(target_arch = "aarch64")]
@@ -192,6 +198,7 @@ pub(crate) fn update_i8_row(row: &mut [i8; 16], g: &[f32; 16], lr_q: f32, decay:
 }
 
 /// Online-SGD update of a 16-element f32 bias vector.
+#[allow(dead_code)]
 #[inline]
 pub(crate) fn update_bias_row(row: &mut [f32; 16], g: &[f32; 16], lr: f32, decay: f32) {
     #[cfg(target_arch = "aarch64")]
@@ -212,7 +219,6 @@ pub(crate) fn update_bias_row(row: &mut [f32; 16], g: &[f32; 16], lr: f32, decay
 
 /// Pure-integer 3-row INT8 fast-weight mix to Q8 INT16 logits:
 /// `out_q8[i] = bias_q8[i].saturating_add((r0[i]*gw[0] + r1[i]*gw[1] + r2[i]*gw[2]) >> 1)`.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn mix_fw_3_i8_to_i16(
     r0: &[i8; 16],
@@ -238,7 +244,6 @@ pub(crate) fn mix_fw_3_i8_to_i16(
 
 /// Pure-integer 5-row INT8 fast-weight mix to Q8 INT16 logits:
 /// `out_q8[i] = bias_q8[i].saturating_add((sum_{k=0..5} r_k[i]*gw[k]) >> 1)`.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn mix_fw_5_i8_to_i16(
     r0: &[i8; 16],
@@ -266,7 +271,6 @@ pub(crate) fn mix_fw_5_i8_to_i16(
 
 /// Pure-integer 16-way softmax + PREC=12 (TFREQ=4096) cumulative frequency table quantization.
 /// Outputs `probs_q12[i] in [1, 4096]` and strictly increasing `cum` with `cum[0] == 0, cum[16] == 4096`.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn softmax_quantize_i16(
     logits_q8: &[i16; 16],
@@ -288,7 +292,6 @@ pub(crate) fn softmax_quantize_i16(
 }
 
 /// Pure-integer online cross-entropy SGD update for a 16-element INT8 fast-weight row.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn update_i8_row_int(
     row: &mut [i8; 16],
@@ -310,8 +313,29 @@ pub(crate) fn update_i8_row_int(
     }
 }
 
+/// Pure-integer online cross-entropy SGD update for a 16-element Q8 INT16 bias row.
+#[inline]
+pub(crate) fn update_bias_row_int(
+    bias_q8: &mut [i16; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_bias_q8: i16,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        scalar::update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8)
+    }
+}
+
 /// Pure-integer dot product of Q12 cross-entropy gradient and an INT8 fast-weight row.
-#[allow(dead_code)]
 #[inline]
 pub(crate) fn dot_grad_i8_int(probs_q12: &[u16; 16], sym: usize, row: &[i8; 16]) -> f32 {
     #[cfg(target_arch = "aarch64")]
@@ -515,6 +539,42 @@ mod tests {
             assert_eq!(row_simd, row_scalar);
             for &v in &row_simd {
                 assert!(v >= -127);
+            }
+        }
+    }
+
+    #[test]
+    fn parity_update_bias_row_int() {
+        let mut rng = XorShift64(0x517C_C1B7_2722_0A95);
+        for iter in 0..10_000 {
+            let mut bias_init = rng.fill_i16_16();
+            for v in &mut bias_init {
+                *v = (*v).clamp(-2048, 2048);
+            }
+            let mut probs = [0u16; 16];
+            if iter % 2 == 0 {
+                let logits = rng.fill_i16_16();
+                let mut cum = [0u16; 17];
+                softmax_quantize_i16(&logits, &mut probs, &mut cum);
+            } else {
+                for p in &mut probs {
+                    *p = 1 + (rng.next_u64() as u16 % 4096);
+                }
+            }
+            let sym = (rng.next_u64() as usize) & 15;
+            let lr_bias_q8 = if iter % 3 == 0 {
+                rng.next_i16()
+            } else {
+                (rng.next_u64() as i16) & 15
+            };
+
+            let mut b_scalar = bias_init;
+            let mut b_simd = bias_init;
+            scalar::update_bias_row_int(&mut b_scalar, &probs, sym, lr_bias_q8);
+            update_bias_row_int(&mut b_simd, &probs, sym, lr_bias_q8);
+            assert_eq!(b_simd, b_scalar);
+            for &v in &b_simd {
+                assert!((-2048..=2048).contains(&v));
             }
         }
     }

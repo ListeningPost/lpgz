@@ -5,6 +5,7 @@
 //! Every floating-point operation matches `scalar.rs` bit-for-bit.
 
 #![cfg(target_arch = "aarch64")]
+#![allow(dead_code)]
 
 use std::arch::aarch64::*;
 
@@ -411,21 +412,48 @@ pub(crate) unsafe fn softmax_quantize_i16(
     let vmax_diff = vdupq_n_s16(2047);
 
     // Since mx >= l[i], vqsubq_s16(vmx, l) is always in [0, 32767], then clamped to [0, 2047].
-    let idx0 = vreinterpretq_u16_s16(vshrq_n_s16::<3>(vminq_s16(vqsubq_s16(vmx, l0), vmax_diff)));
-    let idx1 = vreinterpretq_u16_s16(vshrq_n_s16::<3>(vminq_s16(vqsubq_s16(vmx, l1), vmax_diff)));
+    let d0 = vshrq_n_s16::<3>(vminq_s16(vqsubq_s16(vmx, l0), vmax_diff));
+    let d1 = vshrq_n_s16::<3>(vminq_s16(vqsubq_s16(vmx, l1), vmax_diff));
 
-    let mut idx_arr = [0u16; 16];
-    vst1q_u16(idx_arr.as_mut_ptr(), idx0);
-    vst1q_u16(idx_arr.as_mut_ptr().add(8), idx1);
+    // Each LUT index is in [0, 255]; narrow to 16 bytes and move to 2 GPRs (zero stack spill).
+    let idx_u8 = vcombine_u8(
+        vmovn_u16(vreinterpretq_u16_s16(d0)),
+        vmovn_u16(vreinterpretq_u16_s16(d1)),
+    );
+    let idx_lo = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(idx_u8));
+    let idx_hi = vgetq_lane_u64::<1>(vreinterpretq_u64_u8(idx_u8));
 
-    let mut e_arr = [0u16; 16];
-    for i in 0..16 {
-        *e_arr.get_unchecked_mut(i) = *EXP_LUT_Q12.get_unchecked(*idx_arr.get_unchecked(i) as usize);
-    }
+    let lut = EXP_LUT_Q12.as_ptr();
+    let e0_0 = *lut.add((idx_lo & 0xFF) as usize) as u64;
+    let e0_1 = *lut.add(((idx_lo >> 8) & 0xFF) as usize) as u64;
+    let e0_2 = *lut.add(((idx_lo >> 16) & 0xFF) as usize) as u64;
+    let e0_3 = *lut.add(((idx_lo >> 24) & 0xFF) as usize) as u64;
+    let e0_4 = *lut.add(((idx_lo >> 32) & 0xFF) as usize) as u64;
+    let e0_5 = *lut.add(((idx_lo >> 40) & 0xFF) as usize) as u64;
+    let e0_6 = *lut.add(((idx_lo >> 48) & 0xFF) as usize) as u64;
+    let e0_7 = *lut.add((idx_lo >> 56) as usize) as u64;
 
-    let e0 = vld1q_u16(e_arr.as_ptr());
-    let e1 = vld1q_u16(e_arr.as_ptr().add(8));
-    let sum = vaddlvq_u16(e0) + vaddlvq_u16(e1);
+    let e1_0 = *lut.add((idx_hi & 0xFF) as usize) as u64;
+    let e1_1 = *lut.add(((idx_hi >> 8) & 0xFF) as usize) as u64;
+    let e1_2 = *lut.add(((idx_hi >> 16) & 0xFF) as usize) as u64;
+    let e1_3 = *lut.add(((idx_hi >> 24) & 0xFF) as usize) as u64;
+    let e1_4 = *lut.add(((idx_hi >> 32) & 0xFF) as usize) as u64;
+    let e1_5 = *lut.add(((idx_hi >> 40) & 0xFF) as usize) as u64;
+    let e1_6 = *lut.add(((idx_hi >> 48) & 0xFF) as usize) as u64;
+    let e1_7 = *lut.add((idx_hi >> 56) as usize) as u64;
+
+    let sum = ((e0_0 + e0_1 + e0_2 + e0_3)
+        + (e0_4 + e0_5 + e0_6 + e0_7)
+        + (e1_0 + e1_1 + e1_2 + e1_3)
+        + (e1_4 + e1_5 + e1_6 + e1_7)) as u32;
+
+    let w0 = e0_0 | (e0_1 << 16) | (e0_2 << 32) | (e0_3 << 48);
+    let w1 = e0_4 | (e0_5 << 16) | (e0_6 << 32) | (e0_7 << 48);
+    let w2 = e1_0 | (e1_1 << 16) | (e1_2 << 32) | (e1_3 << 48);
+    let w3 = e1_4 | (e1_5 << 16) | (e1_6 << 32) | (e1_7 << 48);
+
+    let e0 = vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(w0), vcreate_u64(w1)));
+    let e1 = vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(w2), vcreate_u64(w3)));
 
     let recip_p = ((4096u32 << 16) / sum) as u16;
     let recip_q = (((TFREQ - 32) << 16) / sum) as u16;
@@ -495,10 +523,10 @@ pub(crate) unsafe fn update_i8_row_int(
     let g0 = vsubq_s16(p0, vld1q_s16(oh.as_ptr()));
     let g1 = vsubq_s16(p1, vld1q_s16(oh.as_ptr().add(8)));
 
-    let s0_lo = vqshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g0), lr_q4));
-    let s0_hi = vqshrn_n_s32::<12>(vmull_high_n_s16(g0, lr_q4));
-    let s1_lo = vqshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g1), lr_q4));
-    let s1_hi = vqshrn_n_s32::<12>(vmull_high_n_s16(g1, lr_q4));
+    let s0_lo = vqrshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g0), lr_q4));
+    let s0_hi = vqrshrn_n_s32::<12>(vmull_high_n_s16(g0, lr_q4));
+    let s1_lo = vqrshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g1), lr_q4));
+    let s1_hi = vqrshrn_n_s32::<12>(vmull_high_n_s16(g1, lr_q4));
     let step0 = vcombine_s16(s0_lo, s0_hi);
     let step1 = vcombine_s16(s1_lo, s1_hi);
 
@@ -506,15 +534,46 @@ pub(crate) unsafe fn update_i8_row_int(
     let r0 = vmovl_s8(vget_low_s8(raw));
     let r1 = vmovl_high_s8(raw);
 
-    let d0 = vsubq_s16(r0, vshrq_n_s16::<9>(r0));
-    let d1 = vsubq_s16(r1, vshrq_n_s16::<9>(r1));
-
-    let n0 = vqsubq_s16(d0, step0);
-    let n1 = vqsubq_s16(d1, step1);
+    let n0 = vqsubq_s16(r0, step0);
+    let n1 = vqsubq_s16(r1, step1);
 
     let packed = vcombine_s8(vqmovn_s16(n0), vqmovn_s16(n1));
     let clamped = vmaxq_s8(packed, vdupq_n_s8(-127));
     vst1q_s8(row.as_mut_ptr(), clamped);
+}
+
+#[inline]
+pub(crate) unsafe fn update_bias_row_int(
+    bias_q8: &mut [i16; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_bias_q8: i16,
+) {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let p0 = vreinterpretq_s16_u16(vld1q_u16(probs_q12.as_ptr()));
+    let p1 = vreinterpretq_s16_u16(vld1q_u16(probs_q12.as_ptr().add(8)));
+    let g0 = vsubq_s16(p0, vld1q_s16(oh.as_ptr()));
+    let g1 = vsubq_s16(p1, vld1q_s16(oh.as_ptr().add(8)));
+
+    let s0_lo = vqrshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g0), lr_bias_q8));
+    let s0_hi = vqrshrn_n_s32::<12>(vmull_high_n_s16(g0, lr_bias_q8));
+    let s1_lo = vqrshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g1), lr_bias_q8));
+    let s1_hi = vqrshrn_n_s32::<12>(vmull_high_n_s16(g1, lr_bias_q8));
+    let step0 = vcombine_s16(s0_lo, s0_hi);
+    let step1 = vcombine_s16(s1_lo, s1_hi);
+
+    let bp = bias_q8.as_mut_ptr();
+    let b0 = vld1q_s16(bp);
+    let b1 = vld1q_s16(bp.add(8));
+    let d0 = vsubq_s16(b0, vrshrq_n_s16::<8>(b0));
+    let d1 = vsubq_s16(b1, vrshrq_n_s16::<8>(b1));
+
+    let lo_bound = vdupq_n_s16(-2048);
+    let hi_bound = vdupq_n_s16(2048);
+    let n0 = vminq_s16(vmaxq_s16(vqsubq_s16(d0, step0), lo_bound), hi_bound);
+    let n1 = vminq_s16(vmaxq_s16(vqsubq_s16(d1, step1), lo_bound), hi_bound);
+    vst1q_s16(bp, n0);
+    vst1q_s16(bp.add(8), n1);
 }
 
 #[inline]
