@@ -561,22 +561,24 @@ fn compute_ctx3(h: u64) -> [u32; N_FW_FAST] {
     [
         (h & 0xFF) as u32,
         hash32((h & 0xFFFF) as u32),
-        hash32((h & 0xFFFF_FFFF) as u32),
+        hash64(h & 0x0000_FFFF_FFFF_FFFF), /* O6 (6-byte context window) */
     ]
 }
 
 #[inline(always)]
-fn compute_ctx5(h: u64) -> [u32; N_FW] {
+fn compute_ctx5(h: u64, h_hi: u64) -> [u32; N_FW] {
     let b1 = (h & 0xFF) as u32;
     let b3 = ((h >> 16) & 0xFF) as u32;
     let b6 = ((h >> 40) & 0xFF) as u32;
     let d3 = (b3.wrapping_sub(b6) >> 3) & 0x1F;
     let s3 = (b3 << 5) | d3;
+    /* O10 (10-byte exact causal context: last 8 bytes in `h` + bytes 9..10 in `h_hi`) */
+    let c10 = h ^ (h_hi & 0xFFFF).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     [
         b1,
         hash32((h & 0xFFFF) as u32),
         hash32((h & 0xFFFF_FFFF) as u32),
-        hash64(h & 0x00FF_FFFF_FFFF_FFFF),
+        hash64(c10),
         hash32(s3),
     ]
 }
@@ -1845,6 +1847,7 @@ fn compress_block_5layer(
         &data[3 * l..4 * l],
     ];
     let mut h8 = [0u64; 4];
+    let mut h_hi = [0u64; 4];
 
     let [lr0, lr1, lr2, lr3, lr4] = LR_FW_INT;
 
@@ -1902,7 +1905,7 @@ fn compress_block_5layer(
                 }
             } else {
                 for s in 0..4 {
-                    ctx5[s] = compute_ctx5(h8[s]);
+                    ctx5[s] = compute_ctx5(h8[s], h_hi[s]);
                     slot_hi[s] = [
                         ctx5[s][0] as usize,
                         (ctx5[s][1] as usize) & HI1_MASK,
@@ -2170,7 +2173,7 @@ fn compress_block_5layer(
             } else {
                 if !ctx5_computed {
                     for s in 0..4 {
-                        ctx5[s] = compute_ctx5(h8[s]);
+                        ctx5[s] = compute_ctx5(h8[s], h_hi[s]);
                     }
                 }
                 if run_bb && !bb_h_computed {
@@ -2418,6 +2421,7 @@ fn compress_block_5layer(
             }
 
             for s in 0..4 {
+                h_hi[s] = (h_hi[s] << 8) | (h8[s] >> 56);
                 h8[s] = (h8[s] << 8) | (b[s] as u64);
             }
         }
@@ -2463,6 +2467,7 @@ fn decompress_block_5layer(
 
     let mut pos = 1 + rem;
     let mut h8 = [0u64; 4];
+    let mut h_hi = [0u64; 4];
 
     let [lr0, lr1, lr2, lr3, lr4] = LR_FW_INT;
 
@@ -2545,7 +2550,7 @@ fn decompress_block_5layer(
                 }
             } else {
                 for s in 0..4 {
-                    ctx5[s] = compute_ctx5(h8[s]);
+                    ctx5[s] = compute_ctx5(h8[s], h_hi[s]);
                     slot_hi[s] = [
                         ctx5[s][0] as usize,
                         (ctx5[s][1] as usize) & HI1_MASK,
@@ -2817,7 +2822,7 @@ fn decompress_block_5layer(
             } else {
                 if !ctx5_computed {
                     for s in 0..4 {
-                        ctx5[s] = compute_ctx5(h8[s]);
+                        ctx5[s] = compute_ctx5(h8[s], h_hi[s]);
                     }
                 }
                 if run_bb && !bb_h_computed {
@@ -3070,6 +3075,7 @@ fn decompress_block_5layer(
             for s in 0..4 {
                 let bv = ((hi[s] << 4) | lo[s]) as u8;
                 unsafe { *out.get_unchecked_mut(s * l + t) = bv };
+                h_hi[s] = (h_hi[s] << 8) | (h8[s] >> 56);
                 h8[s] = (h8[s] << 8) | (bv as u64);
             }
         }
