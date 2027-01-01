@@ -9,6 +9,41 @@ pub(crate) const EXP_A: f32 = 12_102_203.0;
 pub(crate) const EXP_B: i32 = 1_064_866_805;
 pub(crate) const Q_INV_SCALE: f32 = 1.0 / 24.0;
 pub(crate) const MIX_INV_SCALE: f32 = 1.0 / 384.0;
+pub(crate) const GRAD_DOT_INV_SCALE: f32 = Q_INV_SCALE / 4096.0;
+
+/// 256-entry L1-resident (512-byte) Q12 lookup table for `exp(-i / 32.0)`, clamped to `>= 1`.
+/// Indexed by `diff >> 3` where `diff = clamp(max_q8 - x_q8, 0, 2047)` (Q8 logits, 256 = 1.0).
+pub(crate) const EXP_LUT_Q12: [u16; 256] = [
+    4096, 3970, 3848, 3729, 3615, 3503, 3396, 3291, 3190, 3092, 2997, 2904, 2815, 2729, 2645, 2563,
+    2484, 2408, 2334, 2262, 2192, 2125, 2060, 1996, 1935, 1875, 1818, 1762, 1707, 1655, 1604, 1555,
+    1507, 1460, 1416, 1372, 1330, 1289, 1249, 1211, 1174, 1137, 1102, 1069, 1036, 1004,  973,  943,
+     914,  886,  859,  832,  807,  782,  758,  734,  712,  690,  669,  648,  628,  609,  590,  572,
+     554,  537,  521,  505,  489,  474,  460,  445,  432,  418,  406,  393,  381,  369,  358,  347,
+     336,  326,  316,  306,  297,  288,  279,  270,  262,  254,  246,  238,  231,  224,  217,  210,
+     204,  198,  192,  186,  180,  174,  169,  164,  159,  154,  149,  145,  140,  136,  132,  128,
+     124,  120,  116,  113,  109,  106,  103,   99,   96,   93,   90,   88,   85,   82,   80,   77,
+      75,   73,   70,   68,   66,   64,   62,   60,   58,   57,   55,   53,   52,   50,   48,   47,
+      46,   44,   43,   41,   40,   39,   38,   37,   35,   34,   33,   32,   31,   30,   29,   28,
+      28,   27,   26,   25,   24,   24,   23,   22,   21,   21,   20,   20,   19,   18,   18,   17,
+      17,   16,   16,   15,   15,   14,   14,   13,   13,   13,   12,   12,   12,   11,   11,   10,
+      10,   10,   10,    9,    9,    9,    8,    8,    8,    8,    7,    7,    7,    7,    7,    6,
+       6,    6,    6,    6,    5,    5,    5,    5,    5,    5,    5,    4,    4,    4,    4,    4,
+       4,    4,    4,    3,    3,    3,    3,    3,    3,    3,    3,    3,    3,    2,    2,    2,
+       2,    2,    2,    2,    2,    2,    2,    2,    2,    2,    2,    2,    2,    2,    1,    1,
+];
+
+const fn make_one_hot_4096() -> [[i16; 16]; 16] {
+    let mut table = [[0i16; 16]; 16];
+    let mut i = 0;
+    while i < 16 {
+        table[i][i] = 4096;
+        i += 1;
+    }
+    table
+}
+
+/// Branchless one-hot Q12 target vectors (512 bytes, L1-resident) for integer cross-entropy SGD.
+pub(crate) const ONE_HOT_4096: [[i16; 16]; 16] = make_one_hot_4096();
 
 #[inline(always)]
 fn fast_exp_f32(x: f32) -> f32 {
@@ -185,4 +220,122 @@ pub(crate) fn update_bias_row(row: &mut [f32; 16], g: &[f32; 16], lr: f32, decay
     for i in 0..16 {
         row[i] = row[i] * decay - g[i] * lr;
     }
+}
+
+/* ==================== Pure-Integer / Fixed-Point 16-Lane Kernels ==================== */
+
+#[inline]
+pub(crate) fn mix_fw_3_i8_to_i16(
+    r0: &[i8; 16],
+    r1: &[i8; 16],
+    r2: &[i8; 16],
+    gw: &[i8; 3],
+    bias_q8: &[i16; 16],
+    out_q8: &mut [i16; 16],
+) {
+    let g0 = gw[0] as i16;
+    let g1 = gw[1] as i16;
+    let g2 = gw[2] as i16;
+    for i in 0..16 {
+        let mut a = (r0[i] as i16).wrapping_mul(g0);
+        a = a.wrapping_add((r1[i] as i16).wrapping_mul(g1));
+        a = a.wrapping_add((r2[i] as i16).wrapping_mul(g2));
+        out_q8[i] = bias_q8[i].saturating_add(a >> 1);
+    }
+}
+
+#[inline]
+pub(crate) fn mix_fw_5_i8_to_i16(
+    r0: &[i8; 16],
+    r1: &[i8; 16],
+    r2: &[i8; 16],
+    r3: &[i8; 16],
+    r4: &[i8; 16],
+    gw: &[i8; 5],
+    bias_q8: &[i16; 16],
+    out_q8: &mut [i16; 16],
+) {
+    let g0 = gw[0] as i16;
+    let g1 = gw[1] as i16;
+    let g2 = gw[2] as i16;
+    let g3 = gw[3] as i16;
+    let g4 = gw[4] as i16;
+    for i in 0..16 {
+        let mut a = (r0[i] as i16).wrapping_mul(g0);
+        a = a.wrapping_add((r1[i] as i16).wrapping_mul(g1));
+        a = a.wrapping_add((r2[i] as i16).wrapping_mul(g2));
+        a = a.wrapping_add((r3[i] as i16).wrapping_mul(g3));
+        a = a.wrapping_add((r4[i] as i16).wrapping_mul(g4));
+        out_q8[i] = bias_q8[i].saturating_add(a >> 1);
+    }
+}
+
+#[inline]
+pub(crate) fn softmax_quantize_i16(
+    logits_q8: &[i16; 16],
+    probs_q12: &mut [u16; 16],
+    cum: &mut [u16; 17],
+) {
+    let mut mx = logits_q8[0];
+    for &x in &logits_q8[1..] {
+        if x > mx {
+            mx = x;
+        }
+    }
+
+    let mut e = [0u16; 16];
+    let mut sum = 0u32;
+    for i in 0..16 {
+        let diff = mx.saturating_sub(logits_q8[i]).clamp(0, 2047);
+        let v = EXP_LUT_Q12[(diff >> 3) as usize];
+        e[i] = v;
+        sum += v as u32;
+    }
+
+    // sum >= 4096 + 15 = 4111, so both reciprocals strictly fit in u16 (<= 65296).
+    let recip_p = ((4096u32 << 16) / sum) as u32;
+    let recip_q = (((TFREQ - 32) << 16) / sum) as u32;
+
+    cum[0] = 0;
+    let mut acc = 0u16;
+    for i in 0..16 {
+        let p = ((e[i] as u32 * recip_p) >> 16) as u16;
+        probs_q12[i] = if p < 1 { 1 } else { p };
+        if i < 15 {
+            let q = 1u16 + (((e[i] as u32 * recip_q) >> 16) as u16);
+            acc = acc.wrapping_add(q);
+            cum[i + 1] = acc;
+        }
+    }
+    cum[16] = TFREQ as u16;
+}
+
+#[inline]
+pub(crate) fn update_i8_row_int(
+    row: &mut [i8; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_q4: i16,
+) {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let lr = lr_q4 as i32;
+    for i in 0..16 {
+        let grad = (probs_q12[i] as i16).wrapping_sub(oh[i]);
+        let step = (((grad as i32) * lr) >> 12).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let r = row[i] as i16;
+        let decayed = r - (r >> 9);
+        let updated = decayed.saturating_sub(step);
+        row[i] = updated.clamp(-127, 127) as i8;
+    }
+}
+
+#[inline]
+pub(crate) fn dot_grad_i8_int(probs_q12: &[u16; 16], sym: usize, row: &[i8; 16]) -> f32 {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let mut acc = 0i32;
+    for i in 0..16 {
+        let grad = (probs_q12[i] as i16).wrapping_sub(oh[i]) as i32;
+        acc += grad * (row[i] as i32);
+    }
+    (acc as f32) * GRAD_DOT_INV_SCALE
 }

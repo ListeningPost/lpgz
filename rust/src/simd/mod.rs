@@ -207,3 +207,338 @@ pub(crate) fn update_bias_row(row: &mut [f32; 16], g: &[f32; 16], lr: f32, decay
         scalar::update_bias_row(row, g, lr, decay)
     }
 }
+
+/* ==================== Pure-Integer / Fixed-Point 16-Lane Dispatch ==================== */
+
+/// Pure-integer 3-row INT8 fast-weight mix to Q8 INT16 logits:
+/// `out_q8[i] = bias_q8[i].saturating_add((r0[i]*gw[0] + r1[i]*gw[1] + r2[i]*gw[2]) >> 1)`.
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn mix_fw_3_i8_to_i16(
+    r0: &[i8; 16],
+    r1: &[i8; 16],
+    r2: &[i8; 16],
+    gw: &[i8; 3],
+    bias_q8: &[i16; 16],
+    out_q8: &mut [i16; 16],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::mix_fw_3_i8_to_i16(r0, r1, r2, gw, bias_q8, out_q8) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::mix_fw_3_i8_to_i16(r0, r1, r2, gw, bias_q8, out_q8)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        scalar::mix_fw_3_i8_to_i16(r0, r1, r2, gw, bias_q8, out_q8)
+    }
+}
+
+/// Pure-integer 5-row INT8 fast-weight mix to Q8 INT16 logits:
+/// `out_q8[i] = bias_q8[i].saturating_add((sum_{k=0..5} r_k[i]*gw[k]) >> 1)`.
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn mix_fw_5_i8_to_i16(
+    r0: &[i8; 16],
+    r1: &[i8; 16],
+    r2: &[i8; 16],
+    r3: &[i8; 16],
+    r4: &[i8; 16],
+    gw: &[i8; 5],
+    bias_q8: &[i16; 16],
+    out_q8: &mut [i16; 16],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::mix_fw_5_i8_to_i16(r0, r1, r2, r3, r4, gw, bias_q8, out_q8) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::mix_fw_5_i8_to_i16(r0, r1, r2, r3, r4, gw, bias_q8, out_q8)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        scalar::mix_fw_5_i8_to_i16(r0, r1, r2, r3, r4, gw, bias_q8, out_q8)
+    }
+}
+
+/// Pure-integer 16-way softmax + PREC=12 (TFREQ=4096) cumulative frequency table quantization.
+/// Outputs `probs_q12[i] in [1, 4096]` and strictly increasing `cum` with `cum[0] == 0, cum[16] == 4096`.
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn softmax_quantize_i16(
+    logits_q8: &[i16; 16],
+    probs_q12: &mut [u16; 16],
+    cum: &mut [u16; 17],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::softmax_quantize_i16(logits_q8, probs_q12, cum) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::softmax_quantize_i16(logits_q8, probs_q12, cum)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        scalar::softmax_quantize_i16(logits_q8, probs_q12, cum)
+    }
+}
+
+/// Pure-integer online cross-entropy SGD update for a 16-element INT8 fast-weight row.
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn update_i8_row_int(
+    row: &mut [i8; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_q4: i16,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::update_i8_row_int(row, probs_q12, sym, lr_q4) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::update_i8_row_int(row, probs_q12, sym, lr_q4)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        scalar::update_i8_row_int(row, probs_q12, sym, lr_q4)
+    }
+}
+
+/// Pure-integer dot product of Q12 cross-entropy gradient and an INT8 fast-weight row.
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn dot_grad_i8_int(probs_q12: &[u16; 16], sym: usize, row: &[i8; 16]) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { neon::dot_grad_i8_int(probs_q12, sym, row) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::dot_grad_i8_int(probs_q12, sym, row)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        scalar::dot_grad_i8_int(probs_q12, sym, row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct XorShift64(u64);
+
+    impl XorShift64 {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn next_i8(&mut self) -> i8 {
+            self.next_u64() as i8
+        }
+
+        fn next_i16(&mut self) -> i16 {
+            self.next_u64() as i16
+        }
+
+        fn fill_i8_16(&mut self) -> [i8; 16] {
+            let mut a = [0i8; 16];
+            for v in &mut a {
+                *v = self.next_i8();
+            }
+            a
+        }
+
+        fn fill_i16_16(&mut self) -> [i16; 16] {
+            let mut a = [0i16; 16];
+            for v in &mut a {
+                *v = self.next_i16();
+            }
+            a
+        }
+    }
+
+    #[test]
+    fn parity_mix_fw_3_i8_to_i16() {
+        let mut rng = XorShift64(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..10_000 {
+            let r0 = rng.fill_i8_16();
+            let r1 = rng.fill_i8_16();
+            let r2 = rng.fill_i8_16();
+            let gw = [rng.next_i8(), rng.next_i8(), rng.next_i8()];
+            let bias = rng.fill_i16_16();
+
+            let mut out_scalar = [0i16; 16];
+            let mut out_simd = [0i16; 16];
+            scalar::mix_fw_3_i8_to_i16(&r0, &r1, &r2, &gw, &bias, &mut out_scalar);
+            mix_fw_3_i8_to_i16(&r0, &r1, &r2, &gw, &bias, &mut out_simd);
+            assert_eq!(out_simd, out_scalar);
+        }
+    }
+
+    #[test]
+    fn parity_mix_fw_5_i8_to_i16() {
+        let mut rng = XorShift64(0xD1B5_4A32_D192_ED03);
+        for _ in 0..10_000 {
+            let r0 = rng.fill_i8_16();
+            let r1 = rng.fill_i8_16();
+            let r2 = rng.fill_i8_16();
+            let r3 = rng.fill_i8_16();
+            let r4 = rng.fill_i8_16();
+            let gw = [
+                rng.next_i8(),
+                rng.next_i8(),
+                rng.next_i8(),
+                rng.next_i8(),
+                rng.next_i8(),
+            ];
+            let bias = rng.fill_i16_16();
+
+            let mut out_scalar = [0i16; 16];
+            let mut out_simd = [0i16; 16];
+            scalar::mix_fw_5_i8_to_i16(&r0, &r1, &r2, &r3, &r4, &gw, &bias, &mut out_scalar);
+            mix_fw_5_i8_to_i16(&r0, &r1, &r2, &r3, &r4, &gw, &bias, &mut out_simd);
+            assert_eq!(out_simd, out_scalar);
+        }
+    }
+
+    #[test]
+    fn parity_and_invariants_softmax_quantize_i16() {
+        let mut rng = XorShift64(0xA076_1D64_78BD_642F);
+
+        // Edge cases first: all-equal, extremes, single hot peak.
+        let edge_cases: [[i16; 16]; 4] = [
+            [0; 16],
+            [i16::MIN; 16],
+            [i16::MAX; 16],
+            [
+                i16::MAX,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+                i16::MIN,
+            ],
+        ];
+
+        for logits in edge_cases {
+            let mut p_scalar = [0u16; 16];
+            let mut c_scalar = [0u16; 17];
+            let mut p_simd = [0u16; 16];
+            let mut c_simd = [0u16; 17];
+            scalar::softmax_quantize_i16(&logits, &mut p_scalar, &mut c_scalar);
+            softmax_quantize_i16(&logits, &mut p_simd, &mut c_simd);
+            assert_eq!(p_simd, p_scalar);
+            assert_eq!(c_simd, c_scalar);
+            assert_eq!(c_simd[0], 0);
+            assert_eq!(c_simd[16], 4096);
+            for i in 0..16 {
+                assert!(c_simd[i + 1] > c_simd[i]);
+                assert!((1..=4096).contains(&p_simd[i]));
+            }
+        }
+
+        for iter in 0..10_000 {
+            let mut logits = rng.fill_i16_16();
+            // Mix realistic Q8 logit range (-2048..=2047) with full i16 range.
+            if iter % 2 == 0 {
+                for x in &mut logits {
+                    *x >>= 4;
+                }
+            }
+            let mut p_scalar = [0u16; 16];
+            let mut c_scalar = [0u16; 17];
+            let mut p_simd = [0u16; 16];
+            let mut c_simd = [0u16; 17];
+
+            scalar::softmax_quantize_i16(&logits, &mut p_scalar, &mut c_scalar);
+            softmax_quantize_i16(&logits, &mut p_simd, &mut c_simd);
+
+            assert_eq!(p_simd, p_scalar);
+            assert_eq!(c_simd, c_scalar);
+            assert_eq!(c_simd[0], 0);
+            assert_eq!(c_simd[16], 4096);
+            for i in 0..16 {
+                assert!(c_simd[i + 1] > c_simd[i]);
+                assert!((1..=4096).contains(&p_simd[i]));
+            }
+        }
+    }
+
+    #[test]
+    fn parity_update_i8_row_int() {
+        let mut rng = XorShift64(0xE703_7ED1_A0B4_28DB);
+        for iter in 0..10_000 {
+            let row_init = rng.fill_i8_16();
+            let mut probs = [0u16; 16];
+            if iter % 2 == 0 {
+                let logits = rng.fill_i16_16();
+                let mut cum = [0u16; 17];
+                softmax_quantize_i16(&logits, &mut probs, &mut cum);
+            } else {
+                for p in &mut probs {
+                    *p = 1 + (rng.next_u64() as u16 % 4096);
+                }
+            }
+            let sym = (rng.next_u64() as usize) & 15;
+            let lr_q4 = if iter % 3 == 0 {
+                rng.next_i16()
+            } else {
+                (rng.next_u64() as i16) & 63
+            };
+
+            let mut row_scalar = row_init;
+            let mut row_simd = row_init;
+            scalar::update_i8_row_int(&mut row_scalar, &probs, sym, lr_q4);
+            update_i8_row_int(&mut row_simd, &probs, sym, lr_q4);
+            assert_eq!(row_simd, row_scalar);
+            for &v in &row_simd {
+                assert!(v >= -127);
+            }
+        }
+    }
+
+    #[test]
+    fn parity_dot_grad_i8_int() {
+        let mut rng = XorShift64(0x8EBC_6AF0_9C88_C6E3);
+        for iter in 0..10_000 {
+            let row = rng.fill_i8_16();
+            let mut probs = [0u16; 16];
+            if iter % 2 == 0 {
+                let logits = rng.fill_i16_16();
+                let mut cum = [0u16; 17];
+                softmax_quantize_i16(&logits, &mut probs, &mut cum);
+            } else {
+                for p in &mut probs {
+                    *p = 1 + (rng.next_u64() as u16 % 4096);
+                }
+            }
+            let sym = (rng.next_u64() as usize) & 15;
+
+            let d_scalar = scalar::dot_grad_i8_int(&probs, sym, &row);
+            let d_simd = dot_grad_i8_int(&probs, sym, &row);
+            assert_eq!(d_simd.to_bits(), d_scalar.to_bits());
+        }
+    }
+}

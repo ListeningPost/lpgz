@@ -30,3 +30,6 @@ import Lpgz.InterleavedRans
 #print axioms Lpgz.decompressLPZF_compressLPZF
 #print axioms Lpgz.neonfw_slm_v2_universal
 #print axioms Lpgz.dropin_backbone_universality
+#print axioms Lpgz.cached_model_equiv
+#print axioms Lpgz.decompressTieredFrame_compressTieredFrame
+#print axioms Lpgz.compressTieredFrame_injective

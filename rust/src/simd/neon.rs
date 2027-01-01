@@ -10,7 +10,9 @@ use std::arch::aarch64::*;
 
 use crate::engine::TFREQ;
 use crate::model::Model;
-use crate::simd::scalar::{EXP_A, EXP_B, MIX_INV_SCALE, Q_INV_SCALE};
+use crate::simd::scalar::{
+    EXP_A, EXP_B, EXP_LUT_Q12, GRAD_DOT_INV_SCALE, MIX_INV_SCALE, ONE_HOT_4096, Q_INV_SCALE,
+};
 
 #[inline(always)]
 unsafe fn vexpq_f32_fast(x: float32x4_t) -> float32x4_t {
@@ -315,4 +317,222 @@ pub(crate) unsafe fn update_bias_row(row: &mut [f32; 16], g: &[f32; 16], lr: f32
         let n = vsubq_f32(vmulq_f32(r, vdec), vmulq_f32(gv, vlr));
         vst1q_f32(rp.add(off), n);
     }
+}
+
+/* ==================== Pure-Integer / Fixed-Point 16-Lane NEON Kernels ==================== */
+
+#[inline]
+pub(crate) unsafe fn mix_fw_3_i8_to_i16(
+    r0: &[i8; 16],
+    r1: &[i8; 16],
+    r2: &[i8; 16],
+    gw: &[i8; 3],
+    bias_q8: &[i16; 16],
+    out_q8: &mut [i16; 16],
+) {
+    let v0 = vld1q_s8(r0.as_ptr());
+    let v1 = vld1q_s8(r1.as_ptr());
+    let v2 = vld1q_s8(r2.as_ptr());
+
+    let g0 = vdupq_n_s8(gw[0]);
+    let g1 = vdupq_n_s8(gw[1]);
+    let g2 = vdupq_n_s8(gw[2]);
+
+    let mut a0 = vmull_s8(vget_low_s8(v0), vget_low_s8(g0));
+    let mut a1 = vmull_high_s8(v0, g0);
+    a0 = vmlal_s8(a0, vget_low_s8(v1), vget_low_s8(g1));
+    a1 = vmlal_high_s8(a1, v1, g1);
+    a0 = vmlal_s8(a0, vget_low_s8(v2), vget_low_s8(g2));
+    a1 = vmlal_high_s8(a1, v2, g2);
+
+    let b0 = vld1q_s16(bias_q8.as_ptr());
+    let b1 = vld1q_s16(bias_q8.as_ptr().add(8));
+    let o0 = vqaddq_s16(b0, vshrq_n_s16::<1>(a0));
+    let o1 = vqaddq_s16(b1, vshrq_n_s16::<1>(a1));
+
+    vst1q_s16(out_q8.as_mut_ptr(), o0);
+    vst1q_s16(out_q8.as_mut_ptr().add(8), o1);
+}
+
+#[inline]
+pub(crate) unsafe fn mix_fw_5_i8_to_i16(
+    r0: &[i8; 16],
+    r1: &[i8; 16],
+    r2: &[i8; 16],
+    r3: &[i8; 16],
+    r4: &[i8; 16],
+    gw: &[i8; 5],
+    bias_q8: &[i16; 16],
+    out_q8: &mut [i16; 16],
+) {
+    let v0 = vld1q_s8(r0.as_ptr());
+    let v1 = vld1q_s8(r1.as_ptr());
+    let v2 = vld1q_s8(r2.as_ptr());
+    let v3 = vld1q_s8(r3.as_ptr());
+    let v4 = vld1q_s8(r4.as_ptr());
+
+    let g0 = vdupq_n_s8(gw[0]);
+    let g1 = vdupq_n_s8(gw[1]);
+    let g2 = vdupq_n_s8(gw[2]);
+    let g3 = vdupq_n_s8(gw[3]);
+    let g4 = vdupq_n_s8(gw[4]);
+
+    let mut a0 = vmull_s8(vget_low_s8(v0), vget_low_s8(g0));
+    let mut a1 = vmull_high_s8(v0, g0);
+    a0 = vmlal_s8(a0, vget_low_s8(v1), vget_low_s8(g1));
+    a1 = vmlal_high_s8(a1, v1, g1);
+    a0 = vmlal_s8(a0, vget_low_s8(v2), vget_low_s8(g2));
+    a1 = vmlal_high_s8(a1, v2, g2);
+    a0 = vmlal_s8(a0, vget_low_s8(v3), vget_low_s8(g3));
+    a1 = vmlal_high_s8(a1, v3, g3);
+    a0 = vmlal_s8(a0, vget_low_s8(v4), vget_low_s8(g4));
+    a1 = vmlal_high_s8(a1, v4, g4);
+
+    let b0 = vld1q_s16(bias_q8.as_ptr());
+    let b1 = vld1q_s16(bias_q8.as_ptr().add(8));
+    let o0 = vqaddq_s16(b0, vshrq_n_s16::<1>(a0));
+    let o1 = vqaddq_s16(b1, vshrq_n_s16::<1>(a1));
+
+    vst1q_s16(out_q8.as_mut_ptr(), o0);
+    vst1q_s16(out_q8.as_mut_ptr().add(8), o1);
+}
+
+#[inline]
+pub(crate) unsafe fn softmax_quantize_i16(
+    logits_q8: &[i16; 16],
+    probs_q12: &mut [u16; 16],
+    cum: &mut [u16; 17],
+) {
+    let l0 = vld1q_s16(logits_q8.as_ptr());
+    let l1 = vld1q_s16(logits_q8.as_ptr().add(8));
+
+    let mx = vmaxvq_s16(vmaxq_s16(l0, l1));
+    let vmx = vdupq_n_s16(mx);
+    let vmax_diff = vdupq_n_s16(2047);
+
+    // Since mx >= l[i], vqsubq_s16(vmx, l) is always in [0, 32767], then clamped to [0, 2047].
+    let idx0 = vreinterpretq_u16_s16(vshrq_n_s16::<3>(vminq_s16(vqsubq_s16(vmx, l0), vmax_diff)));
+    let idx1 = vreinterpretq_u16_s16(vshrq_n_s16::<3>(vminq_s16(vqsubq_s16(vmx, l1), vmax_diff)));
+
+    let mut idx_arr = [0u16; 16];
+    vst1q_u16(idx_arr.as_mut_ptr(), idx0);
+    vst1q_u16(idx_arr.as_mut_ptr().add(8), idx1);
+
+    let mut e_arr = [0u16; 16];
+    for i in 0..16 {
+        *e_arr.get_unchecked_mut(i) = *EXP_LUT_Q12.get_unchecked(*idx_arr.get_unchecked(i) as usize);
+    }
+
+    let e0 = vld1q_u16(e_arr.as_ptr());
+    let e1 = vld1q_u16(e_arr.as_ptr().add(8));
+    let sum = vaddlvq_u16(e0) + vaddlvq_u16(e1);
+
+    let recip_p = ((4096u32 << 16) / sum) as u16;
+    let recip_q = (((TFREQ - 32) << 16) / sum) as u16;
+    let vrp = vdupq_n_u16(recip_p);
+    let vrq = vdupq_n_u16(recip_q);
+    let one = vdupq_n_u16(1);
+
+    let p0 = vmaxq_u16(
+        vcombine_u16(
+            vshrn_n_u32::<16>(vmull_u16(vget_low_u16(e0), vget_low_u16(vrp))),
+            vshrn_n_u32::<16>(vmull_high_u16(e0, vrp)),
+        ),
+        one,
+    );
+    let p1 = vmaxq_u16(
+        vcombine_u16(
+            vshrn_n_u32::<16>(vmull_u16(vget_low_u16(e1), vget_low_u16(vrp))),
+            vshrn_n_u32::<16>(vmull_high_u16(e1, vrp)),
+        ),
+        one,
+    );
+    vst1q_u16(probs_q12.as_mut_ptr(), p0);
+    vst1q_u16(probs_q12.as_mut_ptr().add(8), p1);
+
+    let mut q0 = vaddq_u16(
+        one,
+        vcombine_u16(
+            vshrn_n_u32::<16>(vmull_u16(vget_low_u16(e0), vget_low_u16(vrq))),
+            vshrn_n_u32::<16>(vmull_high_u16(e0, vrq)),
+        ),
+    );
+    let mut q1 = vaddq_u16(
+        one,
+        vcombine_u16(
+            vshrn_n_u32::<16>(vmull_u16(vget_low_u16(e1), vget_low_u16(vrq))),
+            vshrn_n_u32::<16>(vmull_high_u16(e1, vrq)),
+        ),
+    );
+
+    // 3-instruction NEON vextq_u16 parallel prefix sum across both halves.
+    let z = vdupq_n_u16(0);
+    q0 = vaddq_u16(q0, vextq_u16::<7>(z, q0));
+    q0 = vaddq_u16(q0, vextq_u16::<6>(z, q0));
+    q0 = vaddq_u16(q0, vextq_u16::<4>(z, q0));
+
+    q1 = vaddq_u16(q1, vextq_u16::<7>(z, q1));
+    q1 = vaddq_u16(q1, vextq_u16::<6>(z, q1));
+    q1 = vaddq_u16(q1, vextq_u16::<4>(z, q1));
+    q1 = vaddq_u16(q1, vdupq_laneq_u16::<7>(q0));
+    q1 = vsetq_lane_u16::<7>(TFREQ as u16, q1);
+
+    cum[0] = 0;
+    vst1q_u16(cum.as_mut_ptr().add(1), q0);
+    vst1q_u16(cum.as_mut_ptr().add(9), q1);
+}
+
+#[inline]
+pub(crate) unsafe fn update_i8_row_int(
+    row: &mut [i8; 16],
+    probs_q12: &[u16; 16],
+    sym: usize,
+    lr_q4: i16,
+) {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let p0 = vreinterpretq_s16_u16(vld1q_u16(probs_q12.as_ptr()));
+    let p1 = vreinterpretq_s16_u16(vld1q_u16(probs_q12.as_ptr().add(8)));
+    let g0 = vsubq_s16(p0, vld1q_s16(oh.as_ptr()));
+    let g1 = vsubq_s16(p1, vld1q_s16(oh.as_ptr().add(8)));
+
+    let s0_lo = vqshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g0), lr_q4));
+    let s0_hi = vqshrn_n_s32::<12>(vmull_high_n_s16(g0, lr_q4));
+    let s1_lo = vqshrn_n_s32::<12>(vmull_n_s16(vget_low_s16(g1), lr_q4));
+    let s1_hi = vqshrn_n_s32::<12>(vmull_high_n_s16(g1, lr_q4));
+    let step0 = vcombine_s16(s0_lo, s0_hi);
+    let step1 = vcombine_s16(s1_lo, s1_hi);
+
+    let raw = vld1q_s8(row.as_ptr());
+    let r0 = vmovl_s8(vget_low_s8(raw));
+    let r1 = vmovl_high_s8(raw);
+
+    let d0 = vsubq_s16(r0, vshrq_n_s16::<9>(r0));
+    let d1 = vsubq_s16(r1, vshrq_n_s16::<9>(r1));
+
+    let n0 = vqsubq_s16(d0, step0);
+    let n1 = vqsubq_s16(d1, step1);
+
+    let packed = vcombine_s8(vqmovn_s16(n0), vqmovn_s16(n1));
+    let clamped = vmaxq_s8(packed, vdupq_n_s8(-127));
+    vst1q_s8(row.as_mut_ptr(), clamped);
+}
+
+#[inline]
+pub(crate) unsafe fn dot_grad_i8_int(probs_q12: &[u16; 16], sym: usize, row: &[i8; 16]) -> f32 {
+    let oh = &ONE_HOT_4096[sym & 15];
+    let p0 = vreinterpretq_s16_u16(vld1q_u16(probs_q12.as_ptr()));
+    let p1 = vreinterpretq_s16_u16(vld1q_u16(probs_q12.as_ptr().add(8)));
+    let g0 = vsubq_s16(p0, vld1q_s16(oh.as_ptr()));
+    let g1 = vsubq_s16(p1, vld1q_s16(oh.as_ptr().add(8)));
+
+    let raw = vld1q_s8(row.as_ptr());
+    let r0 = vmovl_s8(vget_low_s8(raw));
+    let r1 = vmovl_high_s8(raw);
+
+    let mut acc = vmull_s16(vget_low_s16(g0), vget_low_s16(r0));
+    acc = vmlal_high_s16(acc, g0, r0);
+    acc = vmlal_s16(acc, vget_low_s16(g1), vget_low_s16(r1));
+    acc = vmlal_high_s16(acc, g1, r1);
+    let total = vaddvq_s32(acc);
+    (total as f32) * GRAD_DOT_INV_SCALE
 }

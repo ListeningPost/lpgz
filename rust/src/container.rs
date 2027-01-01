@@ -1,26 +1,151 @@
 //! LPGZ v1 file and recursive directory container format (`.lp.gz`).
 //!
 //! Layout:
-//! - Header (32 B): `"LPGZ"` | u8 ver(1) | u8 mode(0=file, 1=dir) | u16 flags(0)
+//! - Header (32 B): `"LPGZ"` | u8 ver(1) | u8 mode(0=file, 1=dir) | u16 flags
 //!   | u64 orig_size | u64 n_items | u64 meta_off(32)
+//!   - `flags` byte 0 (`hdr[6]`): `0x00` = legacy Balanced tier;
+//!     `0x80 | (tier & 0x03)` = extended flags with neural tier (`0=Fast, 1=Balanced, 2=MaxRatio`).
 //! - Manifest @ `meta_off`: `n_items` x { u32 path_len | path | u32 perm | u64 orig_size
 //!   | u32 crc32 | u64 payload_off | u64 payload_len }
 //! - Item payload @ `payload_off`: u32 n_blocks | `n_blocks` x { u32 rel_off, u32 len } | block data
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, ErrorKind, Write};
+use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::engine::{
-    block_size_for_len, compress_blocks_parallel, crc32, decompress_block_with_ctx,
-    resolve_threads, CompressOptions, WorkerContext,
+    compress_blocks_parallel, crc32, decompress_block_with_ctx, infer_block_size, resolve_threads,
+    CompressOptions, NeuralTier, WorkerContext,
 };
 use crate::model::Model;
 
 const LPGZ_MAGIC: &[u8; 4] = b"LPGZ";
 const LPGZ_HEADER_LEN: usize = 32;
+const LPGZ_FLAG_EXTENDED: u8 = 0x80;
+const STREAM_BUF_CAP: usize = 256 * 1024;
+const MMAP_MIN_SIZE: u64 = 16 * 1024;
+
+/* ============================== Zero-Dependency MappedFile ============================== */
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+mod unix_mmap {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::os::unix::io::AsRawFd;
+
+    const PROT_READ: i32 = 1;
+    const MAP_PRIVATE: i32 = 2;
+    const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+
+    extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            length: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, length: usize) -> i32;
+    }
+
+    pub(super) struct RawMapping {
+        ptr: *const u8,
+        len: usize,
+    }
+
+    // SAFETY: Read-only MAP_PRIVATE mapping is immutable for its entire lifetime.
+    unsafe impl Send for RawMapping {}
+    unsafe impl Sync for RawMapping {}
+
+    impl RawMapping {
+        pub(super) fn try_map(file: &File, len: usize) -> Option<Self> {
+            if len == 0 {
+                return None;
+            }
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ,
+                    MAP_PRIVATE,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr == MAP_FAILED || ptr.is_null() {
+                None
+            } else {
+                Some(Self {
+                    ptr: ptr as *const u8,
+                    len,
+                })
+            }
+        }
+
+        #[inline]
+        pub(super) fn as_slice(&self) -> &[u8] {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+
+    impl Drop for RawMapping {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = munmap(self.ptr as *mut c_void, self.len);
+            }
+        }
+    }
+}
+
+/// Zero-copy read-only memory-mapped file with automatic `fs::read` fallback.
+enum MappedFile {
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    Mapped(unix_mmap::RawMapping),
+    Owned(Vec<u8>),
+}
+
+impl MappedFile {
+    fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        {
+            let file = File::open(path)?;
+            let meta = file.metadata()?;
+            let len_u64 = meta.len();
+            if len_u64 >= MMAP_MIN_SIZE && len_u64 <= (usize::MAX as u64) {
+                if let Some(m) = unix_mmap::RawMapping::try_map(&file, len_u64 as usize) {
+                    // File descriptor can be closed immediately; POSIX keeps the mapping alive.
+                    return Ok(Self::Mapped(m));
+                }
+            }
+            drop(file);
+        }
+        Ok(Self::Owned(fs::read(path)?))
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            #[cfg(all(unix, target_pointer_width = "64"))]
+            Self::Mapped(m) => m.as_slice(),
+            Self::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
+impl Deref for MappedFile {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+/* ============================== Container API ============================== */
 
 /// Returns `true` if `buf` starts with the LPGZ container magic (`"LPGZ"`).
 pub fn is_lpgz_container(buf: &[u8]) -> bool {
@@ -29,7 +154,7 @@ pub fn is_lpgz_container(buf: &[u8]) -> bool {
 
 struct InputItem {
     rel: String,
-    data: Vec<u8>,
+    data: MappedFile,
     perm: u32,
 }
 
@@ -68,7 +193,7 @@ fn walk_dir_recursive(root: &Path, rel_prefix: &str, out: &mut Vec<InputItem>) -
         if meta.is_dir() {
             walk_dir_recursive(root, &rel, out)?;
         } else if meta.is_file() {
-            let data = fs::read(&path)?;
+            let data = MappedFile::open(&path)?;
             out.push(InputItem {
                 rel,
                 data,
@@ -101,7 +226,7 @@ pub fn compress_path(
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "data".to_string());
-        let data = fs::read(input)?;
+        let data = MappedFile::open(input)?;
         items.push(InputItem {
             rel,
             data,
@@ -121,6 +246,7 @@ pub fn compress_path(
         ));
     }
 
+    let tier = NeuralTier::from_level(opts.level);
     let n_items = items.len();
     let mut item_blocks: Vec<Vec<Vec<u8>>> = Vec::with_capacity(n_items);
     let mut paylens: Vec<u64> = Vec::with_capacity(n_items);
@@ -128,14 +254,15 @@ pub fn compress_path(
     let mut total_in: u64 = 0;
 
     for item in &items {
-        let len = item.data.len();
+        let slice = item.data.as_slice();
+        let len = slice.len();
         total_in += len as u64;
-        crcs.push(crc32(&item.data));
+        crcs.push(crc32(slice));
         if len == 0 {
             item_blocks.push(Vec::new());
             paylens.push(4);
         } else {
-            let blocks = compress_blocks_parallel(model, &item.data, opts, None);
+            let (blocks, _bs, _t) = compress_blocks_parallel(model, slice, opts, None);
             let mut plen = 4usize + blocks.len() * 8;
             for b in &blocks {
                 plen += b.len();
@@ -156,14 +283,14 @@ pub fn compress_path(
         }
     }
     let file = File::create(output)?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = BufWriter::with_capacity(STREAM_BUF_CAP, file);
 
-    // 32-byte header
+    // 32-byte header (streamed directly, no full-archive Vec allocation)
     let mut hdr = [0u8; LPGZ_HEADER_LEN];
     hdr[0..4].copy_from_slice(LPGZ_MAGIC);
     hdr[4] = 1; // ver
     hdr[5] = mode;
-    hdr[6] = 0;
+    hdr[6] = LPGZ_FLAG_EXTENDED | ((tier as u8) & 0x03);
     hdr[7] = 0;
     hdr[8..16].copy_from_slice(&total_in.to_le_bytes());
     hdr[16..24].copy_from_slice(&(n_items as u64).to_le_bytes());
@@ -271,8 +398,9 @@ pub fn decompress_path(
     outdir: &Path,
     opts: &CompressOptions,
 ) -> io::Result<usize> {
-    let buf = fs::read(input)?;
-    if buf.len() < LPGZ_HEADER_LEN || !is_lpgz_container(&buf) {
+    let mapped = MappedFile::open(input)?;
+    let buf: &[u8] = &mapped;
+    if buf.len() < LPGZ_HEADER_LEN || !is_lpgz_container(buf) {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
             "not an LPGZ container",
@@ -285,9 +413,17 @@ pub fn decompress_path(
         ));
     }
 
+    let flags0 = buf[6];
+    let tier = if (flags0 & LPGZ_FLAG_EXTENDED) != 0 {
+        NeuralTier::from_u8(flags0 & 0x03)
+            .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?
+    } else {
+        NeuralTier::Balanced
+    };
+
     let mut hdr_off = 16usize;
-    let n_items = rd_u64(&buf, &mut hdr_off)? as usize;
-    let meta_off = rd_u64(&buf, &mut hdr_off)? as usize;
+    let n_items = rd_u64(buf, &mut hdr_off)? as usize;
+    let meta_off = rd_u64(buf, &mut hdr_off)? as usize;
     if meta_off > buf.len() {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -307,7 +443,7 @@ pub fn decompress_path(
     let mut entries = Vec::with_capacity(n_items);
     let mut off = meta_off;
     for _ in 0..n_items {
-        let plen = rd_u32(&buf, &mut off)? as usize;
+        let plen = rd_u32(buf, &mut off)? as usize;
         if plen >= 4096 || off + plen > buf.len() {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
@@ -320,11 +456,11 @@ pub fn decompress_path(
         let rel_path = sanitize_rel_path(rel_str)?;
         off += plen;
 
-        let perm = rd_u32(&buf, &mut off)?;
-        let orig_size = rd_u64(&buf, &mut off)? as usize;
-        let crc = rd_u32(&buf, &mut off)?;
-        let payload_off = rd_u64(&buf, &mut off)? as usize;
-        let payload_len = rd_u64(&buf, &mut off)? as usize;
+        let perm = rd_u32(buf, &mut off)?;
+        let orig_size = rd_u64(buf, &mut off)? as usize;
+        let crc = rd_u32(buf, &mut off)?;
+        let payload_off = rd_u64(buf, &mut off)? as usize;
+        let payload_len = rd_u64(buf, &mut off)? as usize;
 
         if payload_off
             .checked_add(payload_len)
@@ -374,14 +510,15 @@ pub fn decompress_path(
             }
             continue;
         }
-        let block_size = block_size_for_len(entry.orig_size);
-        let expected_nb = entry.orig_size.div_ceil(block_size);
-        if nb != expected_nb {
-            return Err(io::Error::new(
+        let block_size = infer_block_size(entry.orig_size, nb).ok_or_else(|| {
+            io::Error::new(
                 ErrorKind::InvalidData,
-                format!("item block count mismatch: got {nb}, expected {expected_nb}"),
-            ));
-        }
+                format!(
+                    "item block count mismatch: nb={nb} for orig_size={}",
+                    entry.orig_size
+                ),
+            )
+        })?;
         if 4 + nb * 8 > pay.len() {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
@@ -419,7 +556,7 @@ pub fn decompress_path(
     let nt = resolve_threads(opts.threads, n_jobs);
 
     if nt <= 1 {
-        let mut ctx = WorkerContext::new();
+        let mut ctx = WorkerContext::new_for_tier(tier);
         for (spec, dst) in job_specs.iter().zip(job_slices.into_iter()) {
             decompress_block_with_ctx(
                 model,
@@ -427,6 +564,7 @@ pub fn decompress_path(
                 &buf[spec.pay_start..spec.pay_end],
                 spec.out_len,
                 dst,
+                tier,
             )
             .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
         }
@@ -438,7 +576,7 @@ pub fn decompress_path(
             .collect();
         let next_job = AtomicUsize::new(0);
         let first_err: Mutex<Option<String>> = Mutex::new(None);
-        let buf_ref = &buf;
+        let buf_ref = buf;
 
         std::thread::scope(|scope| {
             for _ in 0..nt {
@@ -446,7 +584,7 @@ pub fn decompress_path(
                 let next_ref = &next_job;
                 let err_ref = &first_err;
                 scope.spawn(move || {
-                    let mut ctx = WorkerContext::new();
+                    let mut ctx = WorkerContext::new_for_tier(tier);
                     loop {
                         let idx = next_ref.fetch_add(1, Ordering::Relaxed);
                         if idx >= jobs_ref.len() {
@@ -462,6 +600,7 @@ pub fn decompress_path(
                             &buf_ref[spec.pay_start..spec.pay_end],
                             spec.out_len,
                             dst,
+                            tier,
                         ) {
                             let mut g = err_ref.lock().unwrap();
                             if g.is_none() {
@@ -497,7 +636,8 @@ pub fn decompress_path(
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&full_path, data)?;
+        let mut out_file = File::create(&full_path)?;
+        out_file.write_all(data)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -506,4 +646,51 @@ pub fn decompress_path(
     }
 
     Ok(n_items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::Backend;
+
+    #[test]
+    fn container_roundtrip_mmap_all_tiers() {
+        let model = Model::default_embedded();
+        let tmp = std::env::temp_dir().join(format!(
+            "lpgz_container_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let src_path = tmp.join("sample.bin");
+        let mut data = Vec::with_capacity(300_000);
+        for i in 0..6000u32 {
+            data.extend_from_slice(b"event=ping host=node-01 latency_us=");
+            data.extend_from_slice(&i.to_le_bytes());
+            data.extend_from_slice(b"\n");
+        }
+        fs::write(&src_path, &data).unwrap();
+
+        for level in [3, 6, 12] {
+            let arc_path = tmp.join(format!("out_l{level}.lp.gz"));
+            let out_dir = tmp.join(format!("ext_l{level}"));
+            let opts = CompressOptions {
+                level,
+                threads: 0,
+                backend: Backend::Auto,
+            };
+            let (n, tin, tout) = compress_path(model, &src_path, &arc_path, &opts).unwrap();
+            assert_eq!(n, 1);
+            assert_eq!(tin, data.len() as u64);
+            assert!(tout > 0 && tout < tin);
+
+            let extracted = decompress_path(model, &arc_path, &out_dir, &opts).unwrap();
+            assert_eq!(extracted, 1);
+            let got = fs::read(out_dir.join("sample.bin")).unwrap();
+            assert_eq!(got, data, "container mismatch at level {level}");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

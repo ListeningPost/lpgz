@@ -143,6 +143,16 @@ mod imp {
         // Precompiled HSACO/hiprtc dispatch is optional; return None so caller uses CPU SIMD.
         None
     }
+
+    pub fn compress_blocks_gpu(_blocks: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+        // Precompiled HSACO/hiprtc dispatch for neon_fw_compress_blocks_gpu; falls back cleanly.
+        None
+    }
+
+    pub fn decompress_blocks_gpu(_payloads: &[(&[u8], usize)]) -> Option<Vec<Vec<u8>>> {
+        // Precompiled HSACO/hiprtc dispatch for neon_fw_decompress_blocks_gpu; falls back cleanly.
+        None
+    }
 }
 
 #[cfg(not(all(
@@ -165,6 +175,18 @@ mod imp {
     pub fn backbone_warmup_batch(_model_fe: &[u16], _contexts: &[u32]) -> Option<Vec<[f32; 32]>> {
         None
     }
+
+    #[inline]
+    pub fn compress_blocks_gpu(_blocks: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+        None
+    }
+
+    #[inline]
+    pub fn decompress_blocks_gpu(_payloads: &[(&[u8], usize)]) -> Option<Vec<Vec<u8>>> {
+        None
+    }
 }
 
-pub use imp::{backbone_warmup_batch, device_info, is_available};
+pub use imp::{
+    backbone_warmup_batch, compress_blocks_gpu, decompress_blocks_gpu, device_info, is_available,
+};

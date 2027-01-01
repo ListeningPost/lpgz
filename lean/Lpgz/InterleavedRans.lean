@@ -5,6 +5,9 @@
        online-SGD fast-weight neural state (`decompressBlock4_compressBlock4`, injectivity)
     3. Multi-Block `LPZF` Frame Completeness (`decompressFrame_compressFrame`, injectivity)
     4. Pluggable Drop-In `NeuralBackboneSpec` & `FastWeightLayerSpec` Universality Theorem
+    5. Epoch-Invalidated Causal Neural CDF Cache (`CachedCausalModel`, `cached_model_equiv`)
+    6. Level-Adaptive Multi-Tier `LPZF` Frame Completeness (`TieredFrame`,
+       `decompressTieredFrame_compressTieredFrame`, `compressTieredFrame_injective`)
 -/
 
 import Lpgz.Basic
@@ -697,5 +700,376 @@ theorem dropin_backbone_universality
     IsCompleteCodecV2 (neonFWSLMv2 B₂ FW) B hB :=
   ⟨neonfw_slm_v2_universal B₁ FW B hB,
    neonfw_slm_v2_universal B₂ FW B hB⟩
+
+/-! ### 5. Epoch-Invalidated Causal Neural CDF Cache -/
+
+/-- Specification of cacheable context keys and fast-weight epoch invalidation
+    for any `CausalNibbleModel` (Phase 3: Epoch-Invalidated Neural CDF Cache). -/
+structure EpochCacheSpec (M : CausalNibbleModel) where
+  Key           : Type
+  [decKey       : DecidableEq Key]
+  Params        : Type
+  keyOf         : M.State → Key
+  paramsOf      : M.State → Params
+  fwUpdated     : M.State → Byte → Bool
+  predictHi_eq  : ∀ s₁ s₂, keyOf s₁ = keyOf s₂ → paramsOf s₁ = paramsOf s₂ →
+                    M.predictHi s₁ = M.predictHi s₂
+  predictLo_eq  : ∀ s₁ s₂ hi, keyOf s₁ = keyOf s₂ → paramsOf s₁ = paramsOf s₂ →
+                    M.predictLo s₁ hi = M.predictLo s₂ hi
+  params_stable : ∀ st b, fwUpdated st b = false → paramsOf (M.update st b) = paramsOf st
+
+attribute [instance] EpochCacheSpec.decKey
+
+/-- Cache state `(epoch, tableHi, tableLo)` for an epoch-invalidated neural CDF cache.
+    Stale entries from earlier epochs are ignored in O(1) without clearing the table. -/
+structure CdfCacheState (Key : Type) where
+  epoch   : Nat
+  tableHi : Key → Option (Nat × PositivePMF)
+  tableLo : Key × Nibble → Option (Nat × PositivePMF)
+
+/-- Empty initial CDF cache at epoch `0`. -/
+def CdfCacheState.empty (Key : Type) : CdfCacheState Key :=
+  { epoch   := 0
+    tableHi := fun _ => none
+    tableLo := fun _ => none }
+
+/-- Look up a high-nibble `PositivePMF` for context key `k` at the current `epoch`. -/
+def CdfCacheState.lookupHi {Key : Type} (c : CdfCacheState Key) (k : Key) :
+    Option PositivePMF :=
+  match c.tableHi k with
+  | some (e, pmf) => if e == c.epoch then some pmf else none
+  | none => none
+
+/-- Look up a low-nibble `PositivePMF` for `(k, hi)` at the current `epoch`. -/
+def CdfCacheState.lookupLo {Key : Type} (c : CdfCacheState Key) (k : Key) (hi : Nibble) :
+    Option PositivePMF :=
+  match c.tableLo (k, hi) with
+  | some (e, pmf) => if e == c.epoch then some pmf else none
+  | none => none
+
+/-- Store a high-nibble `PositivePMF` under context key `k` at the current `epoch`. -/
+def CdfCacheState.storeHi {Key : Type} [DecidableEq Key] (c : CdfCacheState Key)
+    (k : Key) (pmf : PositivePMF) : CdfCacheState Key :=
+  { c with tableHi := fun k' => if k' = k then some (c.epoch, pmf) else c.tableHi k' }
+
+/-- Store a low-nibble `PositivePMF` under `(k, hi)` at the current `epoch`. -/
+def CdfCacheState.storeLo {Key : Type} [DecidableEq Key] (c : CdfCacheState Key)
+    (k : Key) (hi : Nibble) (pmf : PositivePMF) : CdfCacheState Key :=
+  { c with tableLo := fun kh' => if kh' = (k, hi) then some (c.epoch, pmf) else c.tableLo kh' }
+
+/-- O(1) lazy epoch invalidation triggered on any fast-weight update. -/
+def CdfCacheState.bumpEpoch {Key : Type} (c : CdfCacheState Key) : CdfCacheState Key :=
+  { c with epoch := c.epoch + 1 }
+
+/-- Combined state of a cached causal neural model: underlying state plus epoch cache. -/
+structure CachedState (M : CausalNibbleModel) (Key : Type) where
+  inner : M.State
+  cache : CdfCacheState Key
+
+/-- Wrap any `CausalNibbleModel` with an epoch-invalidated CDF cache.
+    Returns the cached `PositivePMF` when the context matches the current `epoch` and
+    no fast-weight update occurred since the entry was stored; otherwise invokes
+    `M.predictHi` / `M.predictLo` and stores the result in the cache table. -/
+def CachedCausalModel (M : CausalNibbleModel) (spec : EpochCacheSpec M) : CausalNibbleModel where
+  State := CachedState M spec.Key
+  initState := ⟨M.initState, CdfCacheState.empty spec.Key⟩
+  predictHi := fun cs =>
+    match cs.cache.lookupHi (spec.keyOf cs.inner) with
+    | some pmf => pmf
+    | none     => M.predictHi cs.inner
+  predictLo := fun cs hi =>
+    match cs.cache.lookupLo (spec.keyOf cs.inner) hi with
+    | some pmf => pmf
+    | none     => M.predictLo cs.inner hi
+  update := fun cs b =>
+    let k := spec.keyOf cs.inner
+    let hi := hiNibble b
+    let pmfHi := match cs.cache.lookupHi k with
+      | some pmf => pmf
+      | none     => M.predictHi cs.inner
+    let c1 := cs.cache.storeHi k pmfHi
+    let pmfLo := match c1.lookupLo k hi with
+      | some pmf => pmf
+      | none     => M.predictLo cs.inner hi
+    let c2 := c1.storeLo k hi pmfLo
+    let cNext := if spec.fwUpdated cs.inner b then c2.bumpEpoch else c2
+    ⟨M.update cs.inner b, cNext⟩
+
+/-- Soundness invariant for an epoch-invalidated CDF cache state:
+    every entry has stored epoch `≤ cs.cache.epoch`, and every entry matching the
+    current epoch agrees with `M.predictHi` / `M.predictLo` on all states with the
+    same `(keyOf, paramsOf)` as `cs.inner`. -/
+def CachedState.Valid {M : CausalNibbleModel} (spec : EpochCacheSpec M)
+    (cs : CachedState M spec.Key) : Prop :=
+  (∀ k e pmf, cs.cache.tableHi k = some (e, pmf) →
+    e ≤ cs.cache.epoch ∧
+    (e = cs.cache.epoch → ∀ s, spec.keyOf s = k → spec.paramsOf s = spec.paramsOf cs.inner →
+      pmf = M.predictHi s)) ∧
+  (∀ k hi e pmf, cs.cache.tableLo (k, hi) = some (e, pmf) →
+    e ≤ cs.cache.epoch ∧
+    (e = cs.cache.epoch → ∀ s, spec.keyOf s = k → spec.paramsOf s = spec.paramsOf cs.inner →
+      pmf = M.predictLo s hi))
+
+private theorem cachedState_init_valid (M : CausalNibbleModel) (spec : EpochCacheSpec M) :
+    CachedState.Valid spec (CachedCausalModel M spec).initState := by
+  refine ⟨?_, ?_⟩
+  · intro k e pmf h; simp [CachedCausalModel, CdfCacheState.empty] at h
+  · intro k hi e pmf h; simp [CachedCausalModel, CdfCacheState.empty] at h
+
+private theorem cached_lookupHi_eq {M : CausalNibbleModel} (spec : EpochCacheSpec M)
+    (cs : CachedState M spec.Key) (hv : CachedState.Valid spec cs) :
+    (match cs.cache.lookupHi (spec.keyOf cs.inner) with
+     | some pmf => pmf
+     | none     => M.predictHi cs.inner) = M.predictHi cs.inner := by
+  unfold CdfCacheState.lookupHi
+  cases h : cs.cache.tableHi (spec.keyOf cs.inner) with
+  | none => rfl
+  | some ep =>
+    rcases ep with ⟨e, pmf⟩
+    by_cases he : e == cs.cache.epoch
+    · simp only [he, ↓reduceIte]
+      have heq : e = cs.cache.epoch := eq_of_beq he
+      exact (hv.1 (spec.keyOf cs.inner) e pmf h).2 heq cs.inner rfl rfl
+    · simp only [he, Bool.false_eq_true, ↓reduceIte]
+
+private theorem cached_lookupLo_eq {M : CausalNibbleModel} (spec : EpochCacheSpec M)
+    (cs : CachedState M spec.Key) (hi : Nibble) (hv : CachedState.Valid spec cs) :
+    (match cs.cache.lookupLo (spec.keyOf cs.inner) hi with
+     | some pmf => pmf
+     | none     => M.predictLo cs.inner hi) = M.predictLo cs.inner hi := by
+  unfold CdfCacheState.lookupLo
+  cases h : cs.cache.tableLo (spec.keyOf cs.inner, hi) with
+  | none => rfl
+  | some ep =>
+    rcases ep with ⟨e, pmf⟩
+    by_cases he : e == cs.cache.epoch
+    · simp only [he, ↓reduceIte]
+      have heq : e = cs.cache.epoch := eq_of_beq he
+      exact (hv.2 (spec.keyOf cs.inner) hi e pmf h).2 heq cs.inner rfl rfl
+    · simp only [he, Bool.false_eq_true, ↓reduceIte]
+
+private theorem cached_predictHi_eq {M : CausalNibbleModel} (spec : EpochCacheSpec M)
+    (cs : CachedState M spec.Key) (hv : CachedState.Valid spec cs) :
+    (CachedCausalModel M spec).predictHi cs = M.predictHi cs.inner :=
+  cached_lookupHi_eq spec cs hv
+
+private theorem cached_predictLo_eq {M : CausalNibbleModel} (spec : EpochCacheSpec M)
+    (cs : CachedState M spec.Key) (hi : Nibble) (hv : CachedState.Valid spec cs) :
+    (CachedCausalModel M spec).predictLo cs hi = M.predictLo cs.inner hi :=
+  cached_lookupLo_eq spec cs hi hv
+
+private theorem cached_update_valid {M : CausalNibbleModel} (spec : EpochCacheSpec M)
+    (cs : CachedState M spec.Key) (b : Byte) (hv : CachedState.Valid spec cs) :
+    CachedState.Valid spec ((CachedCausalModel M spec).update cs b) := by
+  have hHi : (match cs.cache.lookupHi (spec.keyOf cs.inner) with
+      | some pmf => pmf
+      | none => M.predictHi cs.inner) = M.predictHi cs.inner :=
+    cached_lookupHi_eq spec cs hv
+  let c1 := cs.cache.storeHi (spec.keyOf cs.inner) (M.predictHi cs.inner)
+  have hLo : (match c1.lookupLo (spec.keyOf cs.inner) (hiNibble b) with
+      | some pmf => pmf
+      | none => M.predictLo cs.inner (hiNibble b)) = M.predictLo cs.inner (hiNibble b) := by
+    have hEq : c1.lookupLo (spec.keyOf cs.inner) (hiNibble b) =
+        cs.cache.lookupLo (spec.keyOf cs.inner) (hiNibble b) := rfl
+    rw [hEq]
+    exact cached_lookupLo_eq spec cs (hiNibble b) hv
+  let c2 := c1.storeLo (spec.keyOf cs.inner) (hiNibble b) (M.predictLo cs.inner (hiNibble b))
+  have hc2_valid : CachedState.Valid spec ⟨cs.inner, c2⟩ := by
+    refine ⟨?_, ?_⟩
+    · intro k e pmf htbl
+      change (if k = spec.keyOf cs.inner then some (cs.cache.epoch, M.predictHi cs.inner)
+              else cs.cache.tableHi k) = some (e, pmf) at htbl
+      by_cases hk : k = spec.keyOf cs.inner
+      · simp only [hk, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at htbl
+        rcases htbl with ⟨rfl, rfl⟩
+        refine ⟨Nat.le_refl _, fun _ s hks hps => ?_⟩
+        exact spec.predictHi_eq cs.inner s (hk.symm.trans hks.symm) hps.symm
+      · simp only [hk, ↓reduceIte] at htbl
+        exact hv.1 k e pmf htbl
+    · intro k hi e pmf htbl
+      change (if (k, hi) = (spec.keyOf cs.inner, hiNibble b)
+              then some (cs.cache.epoch, M.predictLo cs.inner (hiNibble b))
+              else cs.cache.tableLo (k, hi)) = some (e, pmf) at htbl
+      by_cases hkh : (k, hi) = (spec.keyOf cs.inner, hiNibble b)
+      · simp only [hkh, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at htbl
+        rcases htbl with ⟨rfl, rfl⟩
+        rcases Prod.mk.inj hkh with ⟨rfl, rfl⟩
+        refine ⟨Nat.le_refl _, fun _ s hks hps => ?_⟩
+        exact spec.predictLo_eq cs.inner s (hiNibble b) hks.symm hps.symm
+      · simp only [hkh, ↓reduceIte] at htbl
+        exact hv.2 k hi e pmf htbl
+  have hupd_eq : (CachedCausalModel M spec).update cs b =
+      ⟨M.update cs.inner b, if spec.fwUpdated cs.inner b then c2.bumpEpoch else c2⟩ := by
+    simp only [CachedCausalModel, hHi]
+    change CachedState.mk (M.update cs.inner b)
+      (if spec.fwUpdated cs.inner b then
+        (c1.storeLo (spec.keyOf cs.inner) (hiNibble b)
+          (match c1.lookupLo (spec.keyOf cs.inner) (hiNibble b) with
+           | some pmf => pmf
+           | none => M.predictLo cs.inner (hiNibble b))).bumpEpoch
+       else
+        c1.storeLo (spec.keyOf cs.inner) (hiNibble b)
+          (match c1.lookupLo (spec.keyOf cs.inner) (hiNibble b) with
+           | some pmf => pmf
+           | none => M.predictLo cs.inner (hiNibble b))) = _
+    rw [hLo]
+  rw [hupd_eq]
+  cases hfw : spec.fwUpdated cs.inner b with
+  | true =>
+    simp only [↓reduceIte]
+    refine ⟨?_, ?_⟩
+    · intro k e pmf htbl
+      have hle := (hc2_valid.1 k e pmf htbl).1
+      exact ⟨Nat.le_succ_of_le hle, fun heq => by
+        dsimp only [CdfCacheState.bumpEpoch] at heq hle
+        omega⟩
+    · intro k hi e pmf htbl
+      have hle := (hc2_valid.2 k hi e pmf htbl).1
+      exact ⟨Nat.le_succ_of_le hle, fun heq => by
+        dsimp only [CdfCacheState.bumpEpoch] at heq hle
+        omega⟩
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hps := spec.params_stable cs.inner b hfw
+    refine ⟨?_, ?_⟩
+    · intro k e pmf htbl
+      rcases hc2_valid.1 k e pmf htbl with ⟨hle, hpred⟩
+      exact ⟨hle, fun heq s hks hp => hpred heq s hks (hp.trans hps)⟩
+    · intro k hi e pmf htbl
+      rcases hc2_valid.2 k hi e pmf htbl with ⟨hle, hpred⟩
+      exact ⟨hle, fun heq s hks hp => hpred heq s hks (hp.trans hps)⟩
+
+private theorem cached_causalSymbols_eq (M : CausalNibbleModel) (spec : EpochCacheSpec M)
+    (bs : List Byte) (cs : CachedState M spec.Key) (hv : CachedState.Valid spec cs) :
+    causalSymbols (CachedCausalModel M spec) cs bs = causalSymbols M cs.inner bs := by
+  induction bs generalizing cs with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [causalSymbols]
+    rw [cached_predictHi_eq spec cs hv, cached_predictLo_eq spec cs (hiNibble b) hv]
+    have hv' := cached_update_valid spec cs b hv
+    have hinner : ((CachedCausalModel M spec).update cs b).inner = M.update cs.inner b := rfl
+    rw [ih ((CachedCausalModel M spec).update cs b) hv', hinner]
+
+private theorem cached_causalTrace_eq (M : CausalNibbleModel) (spec : EpochCacheSpec M)
+    (bs : List Byte) (cs : CachedState M spec.Key) (hv : CachedState.Valid spec cs) :
+    (causalTrace (CachedCausalModel M spec) cs bs).map
+        (fun (s, pHi, pLo) => (s.inner, pHi, pLo)) =
+      causalTrace M cs.inner bs := by
+  induction bs generalizing cs with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [causalTrace, List.map_cons]
+    rw [cached_predictHi_eq spec cs hv, cached_predictLo_eq spec cs (hiNibble b) hv]
+    have hv' := cached_update_valid spec cs b hv
+    have hinner : ((CachedCausalModel M spec).update cs b).inner = M.update cs.inner b := rfl
+    rw [ih ((CachedCausalModel M spec).update cs b) hv', hinner]
+
+private theorem cached_foldl_inner_eq (M : CausalNibbleModel) (spec : EpochCacheSpec M)
+    (bs : List Byte) (cs : CachedState M spec.Key) :
+    (bs.foldl (CachedCausalModel M spec).update cs).inner =
+      bs.foldl M.update cs.inner := by
+  induction bs generalizing cs with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [List.foldl_cons]
+    exact ih ((CachedCausalModel M spec).update cs b)
+
+/-- **Epoch-Invalidated Neural CDF Cache Equivalence Theorem**:
+    For EVERY `CausalNibbleModel` `M`, EVERY valid `EpochCacheSpec M`, and EVERY input
+    `bs : List Byte`, the epoch-cached model `CachedCausalModel M spec`:
+    1. Emits the EXACT same sequence of `(Nibble × PositivePMF)` pairs (`causalSymbols`),
+    2. Visits the EXACT same trace of `(innerState, pmfHi, pmfLo)` (`causalTrace`),
+    3. Ends in the EXACT same underlying neural state (`foldl`),
+    4. Produces the BIT-FOR-BIT identical `CompressedStream` as `M`, and
+    5. Preserves complete lossless round-trip decompression both self-consistently
+       and cross-compatibly with the uncached model `M`. -/
+theorem cached_model_equiv (M : CausalNibbleModel) (spec : EpochCacheSpec M) (bs : List Byte) :
+    causalSymbols (CachedCausalModel M spec) (CachedCausalModel M spec).initState bs =
+      causalSymbols M M.initState bs ∧
+    (causalTrace (CachedCausalModel M spec) (CachedCausalModel M spec).initState bs).map
+        (fun (s, pHi, pLo) => (s.inner, pHi, pLo)) =
+      causalTrace M M.initState bs ∧
+    (bs.foldl (CachedCausalModel M spec).update
+        (CachedCausalModel M spec).initState).inner =
+      bs.foldl M.update M.initState ∧
+    compress (CachedCausalModel M spec) bs = compress M bs ∧
+    decompress (CachedCausalModel M spec) (compress (CachedCausalModel M spec) bs) = some bs ∧
+    decompress M (compress (CachedCausalModel M spec) bs) = some bs ∧
+    decompress (CachedCausalModel M spec) (compress M bs) = some bs := by
+  have hv0 := cachedState_init_valid M spec
+  have hsym := cached_causalSymbols_eq M spec bs (CachedCausalModel M spec).initState hv0
+  have htr := cached_causalTrace_eq M spec bs (CachedCausalModel M spec).initState hv0
+  have hst := cached_foldl_inner_eq M spec bs (CachedCausalModel M spec).initState
+  have hcomp : compress (CachedCausalModel M spec) bs = compress M bs := by
+    unfold compress
+    rw [hsym]
+    rfl
+  refine ⟨hsym, htr, hst, hcomp, ?_, ?_, ?_⟩
+  · exact decompress_compress (CachedCausalModel M spec) bs
+  · rw [hcomp]; exact decompress_compress M bs
+  · rw [← hcomp]; exact decompress_compress (CachedCausalModel M spec) bs
+
+/-! ### 6. Level-Adaptive Multi-Tier `LPZF` Frame Completeness -/
+
+/-- Level-adaptive multi-tier `LPZF` frame (Phase 5):
+    - `tier`      : neural architecture tier (e.g. Fast 3-layer / Balanced 5-layer / Max-Ratio)
+    - `blockSize` : block partitioning size `B > 0`
+    - `blocks`    : independently compressed 4-way interleaved rANS blocks under `tierModel tier`. -/
+structure TieredFrame where
+  tier      : Nat
+  blockSize : Nat
+  blocks    : List CompressedBlock4
+  deriving Repr, DecidableEq
+
+/-- Compress any finite byte sequence `bs : List Byte` into a level-adaptive `TieredFrame`
+    using the neural tier selected by `tierModel tier` and block size `B`. -/
+def compressTieredFrame (tierModel : Nat → Causal4Model) (tier : Nat) (B : Nat)
+    (bs : List Byte) : TieredFrame :=
+  if hB : 0 < B then
+    { tier      := tier
+      blockSize := B
+      blocks    := (chunkList B hB bs).map (compressBlock4 (tierModel tier)) }
+  else
+    { tier      := tier
+      blockSize := B
+      blocks    := [] }
+
+/-- Decompress a level-adaptive `TieredFrame`, dispatching to `tierModel tf.tier` and
+    verifying `0 < tf.blockSize` and per-block 4-way rANS completeness. -/
+def decompressTieredFrame (tierModel : Nat → Causal4Model) (tf : TieredFrame) :
+    Option (List Byte) :=
+  if 0 < tf.blockSize then
+    match decompressBlockList (tierModel tf.tier) tf.blocks with
+    | none => none
+    | some bss => some bss.flatten
+  else
+    none
+
+/-- **Level-Adaptive Multi-Tier LPZF Frame Completeness Theorem**:
+    For EVERY tier family `tierModel : Nat → Causal4Model`, EVERY tier `tier : Nat`,
+    EVERY block size `B > 0`, and EVERY byte sequence `bs : List Byte`,
+    `decompressTieredFrame tierModel (compressTieredFrame tierModel tier B bs) = some bs`. -/
+theorem decompressTieredFrame_compressTieredFrame (tierModel : Nat → Causal4Model)
+    (tier B : Nat) (bs : List Byte) (hB : B > 0) :
+    decompressTieredFrame tierModel (compressTieredFrame tierModel tier B bs) = some bs := by
+  unfold decompressTieredFrame compressTieredFrame
+  simp only [hB, ↓reduceDIte, ↓reduceIte]
+  rw [decompressBlockList_map_compressBlock4]
+  dsimp only
+  rw [chunkList_flatten]
+
+/-- **Level-Adaptive Multi-Tier LPZF Frame Injectivity**:
+    For any tier family `tierModel`, tier `tier`, and block size `B > 0`, distinct byte
+    sequences always produce distinct `TieredFrame`s. -/
+theorem compressTieredFrame_injective (tierModel : Nat → Causal4Model)
+    (tier B : Nat) (hB : B > 0) (a b : List Byte)
+    (h : compressTieredFrame tierModel tier B a = compressTieredFrame tierModel tier B b) :
+    a = b := by
+  have ha := decompressTieredFrame_compressTieredFrame tierModel tier B a hB
+  have hb := decompressTieredFrame_compressTieredFrame tierModel tier B b hB
+  rw [h] at ha
+  rw [ha] at hb
+  exact Option.some.inj hb
 
 end Lpgz

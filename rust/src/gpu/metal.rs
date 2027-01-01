@@ -13,6 +13,9 @@ mod imp {
 
     const METAL_SHADER_SOURCE: &str = include_str!("../../../shaders/neon_fw.metal");
     const FE_TABLE_LEN: usize = 5 * 256 * 32; // 40,960 FP16 values
+    const FW_BLOCK_BYTES: usize = (256 + 1024 + 2048 + 1024 + 1024 + 2048) * 16; // 118,784 bytes
+    const SC_BYTES: usize = 512;
+    const SC_MAX_CHUNK_OUT: usize = 4 + 800 * 2; // 1,604 bytes worst-case per 512 B chunk
     const NS_UTF8_STRING_ENCODING: usize = 4;
     const MTL_RESOURCE_STORAGE_MODE_SHARED: usize = 0;
     const RTLD_LAZY: c_int = 0x1;
@@ -303,6 +306,8 @@ mod imp {
         queue: *mut c_void,
         backbone_pso: *mut c_void,
         block_predict_pso: *mut c_void,
+        compress_blocks_pso: *mut c_void,
+        decompress_blocks_pso: *mut c_void,
         device_name: String,
     }
 
@@ -377,6 +382,33 @@ mod imp {
                         }
                     };
 
+                let compress_blocks_pso =
+                    match build_pso(d, device, library, "neon_fw_compress_blocks_gpu") {
+                        Ok(p) => p,
+                        Err(e) => {
+                            d.release(block_predict_pso);
+                            d.release(backbone_pso);
+                            d.release(library);
+                            d.release(queue);
+                            d.release(device);
+                            return Err(e);
+                        }
+                    };
+
+                let decompress_blocks_pso =
+                    match build_pso(d, device, library, "neon_fw_decompress_blocks_gpu") {
+                        Ok(p) => p,
+                        Err(e) => {
+                            d.release(compress_blocks_pso);
+                            d.release(block_predict_pso);
+                            d.release(backbone_pso);
+                            d.release(library);
+                            d.release(queue);
+                            d.release(device);
+                            return Err(e);
+                        }
+                    };
+
                 d.release(library);
 
                 Ok(MetalContext {
@@ -385,6 +417,8 @@ mod imp {
                     queue,
                     backbone_pso,
                     block_predict_pso,
+                    compress_blocks_pso,
+                    decompress_blocks_pso,
                     device_name,
                 })
             }
@@ -852,6 +886,346 @@ mod imp {
             Ok((probs, cum))
         }
     }
+
+    /// Batched multi-block GPU compression on Apple Metal (1 SIMDgroup per block).
+    pub fn compress_blocks_gpu(blocks: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+        if blocks.is_empty() {
+            return Some(Vec::new());
+        }
+        let ctx = get_context().ok()?;
+        let d = ctx.d;
+        let _pool = AutoreleasePool::new(d);
+
+        let n_blocks = blocks.len();
+        let n_blocks_u32 = u32::try_from(n_blocks).ok()?;
+
+        let mut in_offsets = Vec::with_capacity(n_blocks);
+        let mut in_lens = Vec::with_capacity(n_blocks);
+        let mut out_offsets = Vec::with_capacity(n_blocks);
+        let mut total_in: usize = 0;
+        let mut total_out_cap: usize = 0;
+
+        for blk in blocks {
+            in_offsets.push(u32::try_from(total_in).ok()?);
+            in_lens.push(u32::try_from(blk.len()).ok()?);
+            total_in = total_in.checked_add(blk.len())?;
+
+            out_offsets.push(u32::try_from(total_out_cap).ok()?);
+            let cap = if blk.is_empty() {
+                0
+            } else {
+                let n_chunks = blk.len().div_ceil(SC_BYTES);
+                (n_chunks * SC_MAX_CHUNK_OUT + 15) & !15
+            };
+            total_out_cap = total_out_cap.checked_add(cap)?;
+        }
+
+        let fw_total_bytes = n_blocks.checked_mul(FW_BLOCK_BYTES)?;
+
+        unsafe {
+            let b_in = d.new_buffer_with_length(ctx.device, total_in.max(4));
+            let b_in_off = d.new_buffer_with_bytes(
+                ctx.device,
+                in_offsets.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_in_len = d.new_buffer_with_bytes(
+                ctx.device,
+                in_lens.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_out = d.new_buffer_with_length(ctx.device, total_out_cap.max(4));
+            let b_out_off = d.new_buffer_with_bytes(
+                ctx.device,
+                out_offsets.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_out_len =
+                d.new_buffer_with_length(ctx.device, n_blocks * std::mem::size_of::<u32>());
+            let b_fw = d.new_buffer_with_length(ctx.device, fw_total_bytes.max(16));
+
+            if b_in.is_null()
+                || b_in_off.is_null()
+                || b_in_len.is_null()
+                || b_out.is_null()
+                || b_out_off.is_null()
+                || b_out_len.is_null()
+                || b_fw.is_null()
+            {
+                d.release(b_in);
+                d.release(b_in_off);
+                d.release(b_in_len);
+                d.release(b_out);
+                d.release(b_out_off);
+                d.release(b_out_len);
+                d.release(b_fw);
+                return None;
+            }
+
+            // Copy input blocks directly into zero-copy MTLStorageModeShared buffer.
+            let in_ptr = d.msg0_id(b_in, d.sel(b"contents\0")) as *mut u8;
+            if !in_ptr.is_null() {
+                for (i, blk) in blocks.iter().enumerate() {
+                    if !blk.is_empty() {
+                        ptr::copy_nonoverlapping(
+                            blk.as_ptr(),
+                            in_ptr.add(in_offsets[i] as usize),
+                            blk.len(),
+                        );
+                    }
+                }
+            }
+
+            let cmd_buf = d.msg0_id(ctx.queue, d.sel(b"commandBuffer\0"));
+            let encoder = d.msg0_id(cmd_buf, d.sel(b"computeCommandEncoder\0"));
+            if cmd_buf.is_null() || encoder.is_null() {
+                d.release(b_in);
+                d.release(b_in_off);
+                d.release(b_in_len);
+                d.release(b_out);
+                d.release(b_out_off);
+                d.release(b_out_len);
+                d.release(b_fw);
+                return None;
+            }
+
+            d.msg1_void(
+                encoder,
+                d.sel(b"setComputePipelineState:\0"),
+                ctx.compress_blocks_pso,
+            );
+            d.set_buffer(encoder, b_in, 0);
+            d.set_buffer(encoder, b_in_off, 1);
+            d.set_buffer(encoder, b_in_len, 2);
+            d.set_buffer(encoder, b_out, 3);
+            d.set_buffer(encoder, b_out_off, 4);
+            d.set_buffer(encoder, b_out_len, 5);
+            d.set_buffer(encoder, b_fw, 6);
+            d.set_bytes(
+                encoder,
+                &n_blocks_u32 as *const u32 as *const c_void,
+                std::mem::size_of::<u32>(),
+                7,
+            );
+
+            // 1 SIMDgroup (32 threads) per independent block.
+            d.dispatch_threadgroups(
+                encoder,
+                MTLSize {
+                    width: n_blocks,
+                    height: 1,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 32,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+
+            d.msg0_void(encoder, d.sel(b"endEncoding\0"));
+            d.msg0_void(cmd_buf, d.sel(b"commit\0"));
+            d.msg0_void(cmd_buf, d.sel(b"waitUntilCompleted\0"));
+
+            let out_ptr = d.msg0_id(b_out, d.sel(b"contents\0")) as *const u8;
+            let len_ptr = d.msg0_id(b_out_len, d.sel(b"contents\0")) as *const u32;
+
+            let result = if out_ptr.is_null() || len_ptr.is_null() {
+                None
+            } else {
+                let lens = std::slice::from_raw_parts(len_ptr, n_blocks);
+                let mut out_vecs = Vec::with_capacity(n_blocks);
+                for i in 0..n_blocks {
+                    let clen = lens[i] as usize;
+                    let off = out_offsets[i] as usize;
+                    if clen == 0 {
+                        out_vecs.push(Vec::new());
+                    } else {
+                        out_vecs.push(std::slice::from_raw_parts(out_ptr.add(off), clen).to_vec());
+                    }
+                }
+                Some(out_vecs)
+            };
+
+            d.release(b_in);
+            d.release(b_in_off);
+            d.release(b_in_len);
+            d.release(b_out);
+            d.release(b_out_off);
+            d.release(b_out_len);
+            d.release(b_fw);
+            result
+        }
+    }
+
+    /// Batched multi-block GPU decompression on Apple Metal (1 SIMDgroup per block).
+    pub fn decompress_blocks_gpu(payloads: &[(&[u8], usize)]) -> Option<Vec<Vec<u8>>> {
+        if payloads.is_empty() {
+            return Some(Vec::new());
+        }
+        let ctx = get_context().ok()?;
+        let d = ctx.d;
+        let _pool = AutoreleasePool::new(d);
+
+        let n_blocks = payloads.len();
+        let n_blocks_u32 = u32::try_from(n_blocks).ok()?;
+
+        let mut in_offsets = Vec::with_capacity(n_blocks);
+        let mut in_lens = Vec::with_capacity(n_blocks);
+        let mut out_offsets = Vec::with_capacity(n_blocks);
+        let mut out_lens = Vec::with_capacity(n_blocks);
+        let mut total_in: usize = 0;
+        let mut total_out: usize = 0;
+
+        for &(comp, orig_len) in payloads {
+            if orig_len > 0 && comp.len() < 4 {
+                return None;
+            }
+            in_offsets.push(u32::try_from(total_in).ok()?);
+            in_lens.push(u32::try_from(comp.len()).ok()?);
+            total_in = total_in.checked_add(comp.len())?;
+
+            out_offsets.push(u32::try_from(total_out).ok()?);
+            out_lens.push(u32::try_from(orig_len).ok()?);
+            total_out = total_out.checked_add(orig_len)?;
+        }
+
+        let fw_total_bytes = n_blocks.checked_mul(FW_BLOCK_BYTES)?;
+
+        unsafe {
+            let b_in = d.new_buffer_with_length(ctx.device, total_in.max(4));
+            let b_in_off = d.new_buffer_with_bytes(
+                ctx.device,
+                in_offsets.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_in_len = d.new_buffer_with_bytes(
+                ctx.device,
+                in_lens.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_out = d.new_buffer_with_length(ctx.device, total_out.max(4));
+            let b_out_off = d.new_buffer_with_bytes(
+                ctx.device,
+                out_offsets.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_out_len = d.new_buffer_with_bytes(
+                ctx.device,
+                out_lens.as_ptr() as *const c_void,
+                n_blocks * std::mem::size_of::<u32>(),
+            );
+            let b_fw = d.new_buffer_with_length(ctx.device, fw_total_bytes.max(16));
+
+            if b_in.is_null()
+                || b_in_off.is_null()
+                || b_in_len.is_null()
+                || b_out.is_null()
+                || b_out_off.is_null()
+                || b_out_len.is_null()
+                || b_fw.is_null()
+            {
+                d.release(b_in);
+                d.release(b_in_off);
+                d.release(b_in_len);
+                d.release(b_out);
+                d.release(b_out_off);
+                d.release(b_out_len);
+                d.release(b_fw);
+                return None;
+            }
+
+            let in_ptr = d.msg0_id(b_in, d.sel(b"contents\0")) as *mut u8;
+            if !in_ptr.is_null() {
+                for (i, &(comp, _)) in payloads.iter().enumerate() {
+                    if !comp.is_empty() {
+                        ptr::copy_nonoverlapping(
+                            comp.as_ptr(),
+                            in_ptr.add(in_offsets[i] as usize),
+                            comp.len(),
+                        );
+                    }
+                }
+            }
+
+            let cmd_buf = d.msg0_id(ctx.queue, d.sel(b"commandBuffer\0"));
+            let encoder = d.msg0_id(cmd_buf, d.sel(b"computeCommandEncoder\0"));
+            if cmd_buf.is_null() || encoder.is_null() {
+                d.release(b_in);
+                d.release(b_in_off);
+                d.release(b_in_len);
+                d.release(b_out);
+                d.release(b_out_off);
+                d.release(b_out_len);
+                d.release(b_fw);
+                return None;
+            }
+
+            d.msg1_void(
+                encoder,
+                d.sel(b"setComputePipelineState:\0"),
+                ctx.decompress_blocks_pso,
+            );
+            d.set_buffer(encoder, b_in, 0);
+            d.set_buffer(encoder, b_in_off, 1);
+            d.set_buffer(encoder, b_in_len, 2);
+            d.set_buffer(encoder, b_out, 3);
+            d.set_buffer(encoder, b_out_off, 4);
+            d.set_buffer(encoder, b_out_len, 5);
+            d.set_buffer(encoder, b_fw, 6);
+            d.set_bytes(
+                encoder,
+                &n_blocks_u32 as *const u32 as *const c_void,
+                std::mem::size_of::<u32>(),
+                7,
+            );
+
+            // 1 SIMDgroup (32 threads) per independent block.
+            d.dispatch_threadgroups(
+                encoder,
+                MTLSize {
+                    width: n_blocks,
+                    height: 1,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 32,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+
+            d.msg0_void(encoder, d.sel(b"endEncoding\0"));
+            d.msg0_void(cmd_buf, d.sel(b"commit\0"));
+            d.msg0_void(cmd_buf, d.sel(b"waitUntilCompleted\0"));
+
+            let out_ptr = d.msg0_id(b_out, d.sel(b"contents\0")) as *const u8;
+            let result = if out_ptr.is_null() {
+                None
+            } else {
+                let mut out_vecs = Vec::with_capacity(n_blocks);
+                for (i, &(_, orig_len)) in payloads.iter().enumerate() {
+                    let off = out_offsets[i] as usize;
+                    if orig_len == 0 {
+                        out_vecs.push(Vec::new());
+                    } else {
+                        out_vecs
+                            .push(std::slice::from_raw_parts(out_ptr.add(off), orig_len).to_vec());
+                    }
+                }
+                Some(out_vecs)
+            };
+
+            d.release(b_in);
+            d.release(b_in_off);
+            d.release(b_in_len);
+            d.release(b_out);
+            d.release(b_out_off);
+            d.release(b_out_len);
+            d.release(b_fw);
+            result
+        }
+    }
 }
 
 #[cfg(not(all(target_os = "macos", feature = "metal", not(feature = "cpu-only"))))]
@@ -871,9 +1245,22 @@ mod imp {
         None
     }
 
+    #[inline]
+    pub fn compress_blocks_gpu(_blocks: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+        None
+    }
+
+    #[inline]
+    pub fn decompress_blocks_gpu(_payloads: &[(&[u8], usize)]) -> Option<Vec<Vec<u8>>> {
+        None
+    }
+
     pub fn selftest() -> Result<String, String> {
         Err("Metal backend is not enabled on this build/platform".to_string())
     }
 }
 
-pub use imp::{backbone_warmup_batch, device_info, is_available, selftest};
+pub use imp::{
+    backbone_warmup_batch, compress_blocks_gpu, decompress_blocks_gpu, device_info, is_available,
+    selftest,
+};
