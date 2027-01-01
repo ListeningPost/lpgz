@@ -8,6 +8,7 @@ import Lpgz.PMF
 import Lpgz.NeuralModel
 import Lpgz.Rans
 import Lpgz.Completeness
+import Lpgz.InterleavedRans
 
 -- Axiom audit: verify zero `sorryAx` and zero custom axioms
 #print axioms Lpgz.softmaxQuantize
@@ -19,3 +20,13 @@ import Lpgz.Completeness
 #print axioms Lpgz.compress_injective
 #print axioms Lpgz.lpgz_complete_compression
 #print axioms Lpgz.neonfw_slm_complete_compression
+#print axioms Lpgz.join4_split4
+#print axioms Lpgz.split4_join4
+#print axioms Lpgz.causal4_lockstep_invariance
+#print axioms Lpgz.decompressBlock4_compressBlock4
+#print axioms Lpgz.compressBlock4_injective
+#print axioms Lpgz.decompressFrame_compressFrame
+#print axioms Lpgz.compressFrame_injective
+#print axioms Lpgz.decompressLPZF_compressLPZF
+#print axioms Lpgz.neonfw_slm_v2_universal
+#print axioms Lpgz.dropin_backbone_universality

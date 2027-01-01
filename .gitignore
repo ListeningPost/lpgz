@@ -15,6 +15,8 @@ bench/corpus_sizes/
 # Compiled C binaries & build artifacts
 cli/lpgz
 cli/neon_fw_proto
+cli/neon_rans4_proto
+cli/neon_zstd_proto
 cli/bench_neon
 cli/test_codec
 *.o
@@ -23,6 +25,10 @@ cli/test_codec
 # Discarded multi-MB model checkpoints (keep 90 KB models/neon_slm.bin)
 models/*.safetensors
 !models/neon_slm.bin
+
+# Rust build artifacts
+target/
+target-cpu-only/
 
 # Lean 4 build cache
 lean/.lake/
