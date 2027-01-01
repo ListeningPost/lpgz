@@ -1,0 +1,124 @@
+name: PR Performance Benchmark
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Target (base) git ref to compare against"
+        required: false
+        default: "main"
+      head_ref:
+        description: "Incoming (head) git ref to benchmark"
+        required: false
+        default: "HEAD"
+      levels:
+        description: "Comma-separated compression levels"
+        required: false
+        default: "1,3,6,12,19"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-benchmark-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Target vs PR Benchmark (x86_64 Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve refs
+        id: refs
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "base_ref=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "head_ref=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+            echo "base_label=${{ github.base_ref }}@${GITHUB_BASE_SHA:-$(echo '${{ github.event.pull_request.base.sha }}' | cut -c1-7)}" >> "$GITHUB_OUTPUT"
+            echo "head_label=${{ github.head_ref }}@$(echo '${{ github.event.pull_request.head.sha }}' | cut -c1-7)" >> "$GITHUB_OUTPUT"
+            echo "levels=1,3,6,12,19" >> "$GITHUB_OUTPUT"
+          else
+            echo "base_ref=${{ inputs.base_ref }}" >> "$GITHUB_OUTPUT"
+            echo "head_ref=${{ inputs.head_ref }}" >> "$GITHUB_OUTPUT"
+            echo "base_label=${{ inputs.base_ref }}" >> "$GITHUB_OUTPUT"
+            echo "head_label=${{ inputs.head_ref }}" >> "$GITHUB_OUTPUT"
+            echo "levels=${{ inputs.levels }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout target (base)
+        uses: actions/checkout@v4
+        with:
+          path: work-base
+          ref: ${{ steps.refs.outputs.base_ref }}
+
+      - name: Checkout incoming (head)
+        uses: actions/checkout@v4
+        with:
+          path: work-head
+          ref: ${{ steps.refs.outputs.head_ref }}
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build target (base) release binary
+        working-directory: work-base
+        run: cargo build --release
+
+      - name: Build incoming (head) release binary
+        working-directory: work-head
+        run: cargo build --release
+
+      - name: Run multi-level benchmark comparison
+        shell: bash
+        run: |
+          python3 work-head/bench/pr_compare.py \
+            --base-bin work-base/target/release/lpgz \
+            --head-bin work-head/target/release/lpgz \
+            --base-lib work-base/target/release/liblpgz.so \
+            --head-lib work-head/target/release/liblpgz.so \
+            --base-label "${{ steps.refs.outputs.base_label }}" \
+            --head-label "${{ steps.refs.outputs.head_label }}" \
+            --levels "${{ steps.refs.outputs.levels }}" \
+            --runs 3 \
+            --repo-root work-head \
+            --out-md pr_benchmark_report.md
+          cat pr_benchmark_report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update PR benchmark comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        continue-on-error: true
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('pr_benchmark_report.md', 'utf8');
+            const marker = '<!-- lpgz-pr-benchmark -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
