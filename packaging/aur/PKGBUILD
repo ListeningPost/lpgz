@@ -1,10 +1,10 @@
 # Maintainer: Listening Post <wberry@listeningpost.ai>
-pkgname=pied-piper-lpgz-git
+pkgname=lpgz-git
 pkgver=0.2.0.r0.g93f9c91
 pkgrel=1
-pkgdesc="AI-only neural lossless compressor (NeonFW-SLM) and drop-in zstd library/CLI replacement"
+pkgdesc="Neural lossless compressor (NeonFW-SLM) and drop-in zstd library/CLI replacement"
 arch=('x86_64' 'aarch64')
-url="https://github.com/ListeningPost/pied-piper"
+url="https://github.com/ListeningPost/lpgz"
 license=('MIT')
 depends=('gcc-libs')
 makedepends=('cargo' 'git')
@@ -12,10 +12,10 @@ optdepends=(
   'cuda: NVIDIA GPU compute acceleration (runtime-loaded)'
   'rocm-hip-runtime: AMD ROCm/HIP GPU compute acceleration (runtime-loaded)'
 )
-provides=('lpgz' 'pied-piper')
-conflicts=('lpgz' 'pied-piper-lpgz')
+provides=('lpgz')
+conflicts=('lpgz')
 options=('!lto') # Cargo handles thin-LTO via Cargo.toml [profile.release]
-source=("${pkgname}::git+https://github.com/ListeningPost/pied-piper.git")
+source=("${pkgname}::git+https://github.com/ListeningPost/lpgz.git")
 sha256sums=('SKIP')
 
 pkgver() {

@@ -1,5 +1,5 @@
 /*
- * lpgz.c — Pied Piper (LPGZ v1) AI-only lossless compressor (*.lp.gz).
+ * lpgz.c — LPGZ v1 AI-only lossless compressor (*.lp.gz).
  *
  * Compression comes strictly from NeonFW-SLM v2 (4-Stream Lockstep INT8 NEON + 4-Way rANS):
  *   - Pretrained NeonBackbone (NSLM0001, 90 KB, pre-fused FP16 NEON tables)

@@ -1,8 +1,8 @@
-pkgbase = pied-piper-lpgz-git
-	pkgdesc = AI-only neural lossless compressor (NeonFW-SLM) and drop-in zstd library/CLI replacement
+pkgbase = lpgz-git
+	pkgdesc = Neural lossless compressor (NeonFW-SLM) and drop-in zstd library/CLI replacement
 	pkgver = 0.2.0.r0.g93f9c91
 	pkgrel = 1
-	url = https://github.com/ListeningPost/pied-piper
+	url = https://github.com/ListeningPost/lpgz
 	arch = x86_64
 	arch = aarch64
 	license = MIT
@@ -12,11 +12,9 @@ pkgbase = pied-piper-lpgz-git
 	optdepends = cuda: NVIDIA GPU compute acceleration (runtime-loaded)
 	optdepends = rocm-hip-runtime: AMD ROCm/HIP GPU compute acceleration (runtime-loaded)
 	provides = lpgz
-	provides = pied-piper
 	conflicts = lpgz
-	conflicts = pied-piper-lpgz
 	options = !lto
-	source = pied-piper-lpgz-git::git+https://github.com/ListeningPost/pied-piper.git
+	source = lpgz-git::git+https://github.com/ListeningPost/lpgz.git
 	sha256sums = SKIP
 
-pkgname = pied-piper-lpgz-git
+pkgname = lpgz-git
