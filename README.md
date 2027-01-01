@@ -100,3 +100,6 @@ cd lean && lake build
 
 ## Architecture Diagram
 Open [`docs/architecture.html`](docs/architecture.html) for the interactive Listening Post–branded system diagram.
+
+## License
+Licensed under the **MIT + NO CLAUDE License (`MITNC-1.0` / `LicenseRef-MITNC-1.0`)**. See [`LICENSE`](LICENSE).

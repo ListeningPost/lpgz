@@ -2,7 +2,8 @@
 name = "lpgz"
 version = "0.2.0"
 edition = "2021"
-description = "NeonFW-SLM v2 AI-only lossless compressor"
+description = "NeonFW-SLM v2 neural lossless compressor"
+license-file = "LICENSE"
 
 [lib]
 name = "lpgz"
