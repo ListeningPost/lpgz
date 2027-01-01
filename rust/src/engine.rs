@@ -162,8 +162,8 @@ const CDF_CACHE_SIZE: usize = 256;
 const CDF_CACHE_HALF: usize = 128;
 const CDF_CACHE_MASK: usize = CDF_CACHE_HALF - 1;
 
-const LPZF_MAGIC: &[u8; 4] = b"LPZF";
-const LPZF_HEADER_LEN: usize = 24;
+pub(crate) const LPZF_MAGIC: &[u8; 4] = b"LPZF";
+pub(crate) const LPZF_HEADER_LEN: usize = 24;
 
 /// Level-adaptive neural tier encoded in LPZF/LPGZ header flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,6 +315,8 @@ pub struct CompressOptions {
     pub level: i32,
     pub threads: usize,
     pub backend: Backend,
+    /// Enable the 5 MiB sliding-window copy/match hybridizer (default: true).
+    pub hybrid: bool,
 }
 
 impl Default for CompressOptions {
@@ -323,6 +325,7 @@ impl Default for CompressOptions {
             level: 3,
             threads: 0,
             backend: Backend::Auto,
+            hybrid: true,
         }
     }
 }
@@ -3231,7 +3234,10 @@ pub fn compress_bound(src_len: usize) -> usize {
 
 /// Reads the original uncompressed size from an LPZF frame header without decompressing.
 pub fn frame_content_size(src: &[u8]) -> Option<u64> {
-    if src.len() < LPZF_HEADER_LEN || &src[0..4] != LPZF_MAGIC || src[4] != 1 {
+    if src.len() < LPZF_HEADER_LEN
+        || &src[0..4] != LPZF_MAGIC
+        || (src[4] != 1 && src[4] != crate::hybrid::LPZF_VERSION_HYBRID)
+    {
         return None;
     }
     Some(u64::from_le_bytes([
@@ -3239,23 +3245,29 @@ pub fn frame_content_size(src: &[u8]) -> Option<u64> {
     ]))
 }
 
-/// Compresses `src` into a standalone LPZF v1 frame.
+/// Compresses `src` into a standalone LPZF frame (v2 hybrid 5 MiB cache by default, or v1 pure neural).
 pub fn compress_frame(
     model: &Model,
     src: &[u8],
     opts: &CompressOptions,
 ) -> Result<Vec<u8>, String> {
+    if opts.hybrid {
+        return crate::hybrid::compress_hybrid_frame(model, src, opts);
+    }
     let (blocks, block_size, tier) = compress_blocks_parallel(model, src, opts, None);
     Ok(assemble_lpzf_frame(src, &blocks, block_size, tier))
 }
 
-/// Compresses `src` into an LPZF v1 frame, reusing `ctx` when running single-threaded.
+/// Compresses `src` into an LPZF frame, reusing `ctx` when running single-threaded pure neural.
 pub fn compress_frame_with_ctx(
     model: &Model,
     ctx: &mut WorkerContext,
     src: &[u8],
     opts: &CompressOptions,
 ) -> Result<Vec<u8>, String> {
+    if opts.hybrid {
+        return crate::hybrid::compress_hybrid_frame(model, src, opts);
+    }
     let (blocks, block_size, tier) = compress_blocks_parallel(model, src, opts, Some(ctx));
     Ok(assemble_lpzf_frame(src, &blocks, block_size, tier))
 }
@@ -3309,6 +3321,9 @@ pub fn decompress_frame_with_ctx(
 ) -> Result<Vec<u8>, String> {
     if src.len() < LPZF_HEADER_LEN || &src[0..4] != LPZF_MAGIC {
         return Err("not an LPZF frame".to_string());
+    }
+    if src[4] == crate::hybrid::LPZF_VERSION_HYBRID {
+        return crate::hybrid::decompress_hybrid_frame(model, src);
     }
     if src[4] != 1 {
         return Err(format!("unsupported LPZF version: {}", src[4]));
@@ -3485,16 +3500,22 @@ mod tests {
 
         let mut ctx = WorkerContext::new();
         for level in [1, 3, 6, 15] {
-            let opts = CompressOptions {
-                level,
-                threads: 4,
-                backend: Backend::Auto,
-            };
-            let compressed = compress_frame_with_ctx(model, &mut ctx, &payload, &opts)
-                .expect("compress_frame_with_ctx failed");
-            let decoded = decompress_frame_with_ctx(model, &mut ctx, &compressed)
-                .expect("decompress_frame_with_ctx failed");
-            assert_eq!(decoded, payload, "round-trip mismatch at level {level}");
+            for hybrid in [false, true] {
+                let opts = CompressOptions {
+                    level,
+                    threads: 4,
+                    backend: Backend::Auto,
+                    hybrid,
+                };
+                let compressed = compress_frame_with_ctx(model, &mut ctx, &payload, &opts)
+                    .expect("compress_frame_with_ctx failed");
+                let decoded = decompress_frame_with_ctx(model, &mut ctx, &compressed)
+                    .expect("decompress_frame_with_ctx failed");
+                assert_eq!(
+                    decoded, payload,
+                    "round-trip mismatch at level {level} hybrid={hybrid}"
+                );
+            }
         }
     }
 
@@ -3503,14 +3524,17 @@ mod tests {
         let model = Model::default_embedded();
         for data in [&[][..], b"a", b"ab", b"abc", b"abcd", b"hello world!"] {
             for level in [1, 5, 12] {
-                let opts = CompressOptions {
-                    level,
-                    threads: 1,
-                    backend: Backend::Auto,
-                };
-                let c = compress_frame(model, data, &opts).unwrap();
-                let d = decompress_frame(model, &c).unwrap();
-                assert_eq!(d, data);
+                for hybrid in [false, true] {
+                    let opts = CompressOptions {
+                        level,
+                        threads: 1,
+                        backend: Backend::Auto,
+                        hybrid,
+                    };
+                    let c = compress_frame(model, data, &opts).unwrap();
+                    let d = decompress_frame(model, &c).unwrap();
+                    assert_eq!(d, data);
+                }
             }
         }
     }

@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::engine::{
-    compress_blocks_parallel, crc32, decompress_block_with_ctx, infer_block_size, resolve_threads,
-    CompressOptions, NeuralTier, WorkerContext,
+    compress_blocks_parallel, compress_frame, crc32, decompress_block_with_ctx, decompress_frame,
+    infer_block_size, resolve_threads, CompressOptions, NeuralTier, WorkerContext,
 };
 use crate::model::Model;
 
@@ -249,16 +249,29 @@ pub fn compress_path(
     let tier = NeuralTier::from_level(opts.level);
     let n_items = items.len();
     let mut item_blocks: Vec<Vec<Vec<u8>>> = Vec::with_capacity(n_items);
+    let mut item_frames: Vec<Vec<u8>> = Vec::with_capacity(n_items);
     let mut paylens: Vec<u64> = Vec::with_capacity(n_items);
     let mut crcs: Vec<u32> = Vec::with_capacity(n_items);
     let mut total_in: u64 = 0;
+
+    let container_ver: u8 = if opts.hybrid { 2 } else { 1 };
 
     for item in &items {
         let slice = item.data.as_slice();
         let len = slice.len();
         total_in += len as u64;
         crcs.push(crc32(slice));
-        if len == 0 {
+        if container_ver == 2 {
+            if len == 0 {
+                item_frames.push(Vec::new());
+                paylens.push(0);
+            } else {
+                let frame = compress_frame(model, slice, opts)
+                    .map_err(|e| io::Error::new(ErrorKind::Other, e))?;
+                paylens.push(frame.len() as u64);
+                item_frames.push(frame);
+            }
+        } else if len == 0 {
             item_blocks.push(Vec::new());
             paylens.push(4);
         } else {
@@ -288,7 +301,7 @@ pub fn compress_path(
     // 32-byte header (streamed directly, no full-archive Vec allocation)
     let mut hdr = [0u8; LPGZ_HEADER_LEN];
     hdr[0..4].copy_from_slice(LPGZ_MAGIC);
-    hdr[4] = 1; // ver
+    hdr[4] = container_ver;
     hdr[5] = mode;
     hdr[6] = LPGZ_FLAG_EXTENDED | ((tier as u8) & 0x03);
     hdr[7] = 0;
@@ -312,20 +325,28 @@ pub fn compress_path(
     }
 
     // Item payloads
-    for blocks in &item_blocks {
-        let nb = blocks.len();
-        writer.write_all(&(nb as u32).to_le_bytes())?;
-        if nb == 0 {
-            continue;
+    if container_ver == 2 {
+        for frame in &item_frames {
+            if !frame.is_empty() {
+                writer.write_all(frame)?;
+            }
         }
-        let mut rel: u32 = (4 + nb * 8) as u32;
-        for b in blocks {
-            writer.write_all(&rel.to_le_bytes())?;
-            writer.write_all(&(b.len() as u32).to_le_bytes())?;
-            rel = rel.wrapping_add(b.len() as u32);
-        }
-        for b in blocks {
-            writer.write_all(b)?;
+    } else {
+        for blocks in &item_blocks {
+            let nb = blocks.len();
+            writer.write_all(&(nb as u32).to_le_bytes())?;
+            if nb == 0 {
+                continue;
+            }
+            let mut rel: u32 = (4 + nb * 8) as u32;
+            for b in blocks {
+                writer.write_all(&rel.to_le_bytes())?;
+                writer.write_all(&(b.len() as u32).to_le_bytes())?;
+                rel = rel.wrapping_add(b.len() as u32);
+            }
+            for b in blocks {
+                writer.write_all(b)?;
+            }
         }
     }
 
@@ -406,10 +427,11 @@ pub fn decompress_path(
             "not an LPGZ container",
         ));
     }
-    if buf[4] != 1 {
+    let ver = buf[4];
+    if ver != 1 && ver != 2 {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
-            format!("unsupported LPGZ version: {}", buf[4]),
+            format!("unsupported LPGZ version: {ver}"),
         ));
     }
 
@@ -482,12 +504,36 @@ pub fn decompress_path(
         });
     }
 
-    // Allocate output buffers for all items and collect block decompression jobs.
-    let mut datas: Vec<Vec<u8>> = entries
-        .iter()
-        .map(|e| vec![0u8; e.orig_size])
-        .collect();
+    // Allocate / decode item buffers
+    let mut datas: Vec<Vec<u8>> = if ver == 2 {
+        let mut out_items = Vec::with_capacity(n_items);
+        for entry in &entries {
+            if entry.orig_size == 0 {
+                out_items.push(Vec::new());
+            } else {
+                let pay = &buf[entry.payload_off..entry.payload_off + entry.payload_len];
+                let dec = decompress_frame(model, pay)
+                    .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+                if dec.len() != entry.orig_size {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "item size mismatch for '{}': got {}, expected {}",
+                            entry.rel_path.display(),
+                            dec.len(),
+                            entry.orig_size
+                        ),
+                    ));
+                }
+                out_items.push(dec);
+            }
+        }
+        out_items
+    } else {
+        entries.iter().map(|e| vec![0u8; e.orig_size]).collect()
+    };
 
+    if ver == 1 {
     struct JobSpec {
         pay_start: usize,
         pay_end: usize,
@@ -617,6 +663,7 @@ pub fn decompress_path(
             return Err(io::Error::new(ErrorKind::InvalidData, e));
         }
     }
+    } // end ver == 1
 
     fs::create_dir_all(outdir)?;
     for (entry, data) in entries.iter().zip(datas.iter()) {
@@ -673,22 +720,28 @@ mod tests {
         fs::write(&src_path, &data).unwrap();
 
         for level in [3, 6, 12] {
-            let arc_path = tmp.join(format!("out_l{level}.lp.gz"));
-            let out_dir = tmp.join(format!("ext_l{level}"));
-            let opts = CompressOptions {
-                level,
-                threads: 0,
-                backend: Backend::Auto,
-            };
-            let (n, tin, tout) = compress_path(model, &src_path, &arc_path, &opts).unwrap();
-            assert_eq!(n, 1);
-            assert_eq!(tin, data.len() as u64);
-            assert!(tout > 0 && tout < tin);
+            for hybrid in [false, true] {
+                let arc_path = tmp.join(format!("out_l{level}_h{hybrid}.lp.gz"));
+                let out_dir = tmp.join(format!("ext_l{level}_h{hybrid}"));
+                let opts = CompressOptions {
+                    level,
+                    threads: 0,
+                    backend: Backend::Auto,
+                    hybrid,
+                };
+                let (n, tin, tout) = compress_path(model, &src_path, &arc_path, &opts).unwrap();
+                assert_eq!(n, 1);
+                assert_eq!(tin, data.len() as u64);
+                assert!(tout > 0 && tout < tin);
 
-            let extracted = decompress_path(model, &arc_path, &out_dir, &opts).unwrap();
-            assert_eq!(extracted, 1);
-            let got = fs::read(out_dir.join("sample.bin")).unwrap();
-            assert_eq!(got, data, "container mismatch at level {level}");
+                let extracted = decompress_path(model, &arc_path, &out_dir, &opts).unwrap();
+                assert_eq!(extracted, 1);
+                let got = fs::read(out_dir.join("sample.bin")).unwrap();
+                assert_eq!(
+                    got, data,
+                    "container mismatch at level {level} hybrid={hybrid}"
+                );
+            }
         }
 
         let _ = fs::remove_dir_all(&tmp);

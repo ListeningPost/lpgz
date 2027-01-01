@@ -4,6 +4,7 @@ pub mod c_abi;
 pub mod container;
 pub mod engine;
 pub mod gpu;
+pub mod hybrid;
 pub mod model;
 pub mod simd;
 pub mod zstd_api;

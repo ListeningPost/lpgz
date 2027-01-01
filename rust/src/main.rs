@@ -136,6 +136,7 @@ fn run_subcommand_compress(args: &[String]) -> Result<(), String> {
             }
             "-f" | "--force" => force = true,
             "-q" | "--quiet" => quiet = true,
+            "--neural-only" | "--no-hybrid" => opts.hybrid = false,
             "--cpu-only" => opts.backend = Backend::CpuOnly,
             "--gpu" => {
                 i += 1;
@@ -377,6 +378,7 @@ fn run_zstd_mode(args: &[String]) -> Result<(), String> {
                 "--stdout" => to_stdout = true,
                 "--keep" => _keep = true,
                 "--quiet" => quiet = true,
+                "--neural-only" | "--no-hybrid" => opts.hybrid = false,
                 "--cpu-only" => opts.backend = Backend::CpuOnly,
                 "--fast" => opts.level = 1,
                 "--ultra" => {}
