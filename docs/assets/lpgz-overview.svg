@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675" width="2400" height="1350">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#134367" stroke-opacity="0.26" stroke-width="0.7"/>
+    </pattern>
+    <radialGradient id="glowMint" cx="12%" cy="18%" r="42%">
+      <stop offset="0%" stop-color="#00FF8F" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#00FF8F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="88%" cy="16%" r="40%">
+      <stop offset="0%" stop-color="#FE8F01" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FE8F01" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAqua" cx="52%" cy="94%" r="44%">
+      <stop offset="0%" stop-color="#73E9D8" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#73E9D8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00FF8F"/>
+      <stop offset="52%" stop-color="#73E9D8"/>
+      <stop offset="100%" stop-color="#FE8F01"/>
+    </linearGradient>
+    <linearGradient id="boltGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FE8F01"/>
+      <stop offset="55%" stop-color="#73E9D8"/>
+      <stop offset="100%" stop-color="#00FF8F"/>
+    </linearGradient>
+    <linearGradient id="mintBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#009654"/>
+      <stop offset="100%" stop-color="#00FF8F"/>
+    </linearGradient>
+    <linearGradient id="zstdBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#134367"/>
+      <stop offset="100%" stop-color="#46AFEA"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1200" height="675" fill="#05111B"/>
+  <rect width="1200" height="675" fill="url(#grid)"/>
+  <rect width="1200" height="675" fill="url(#glowMint)"/>
+  <rect width="1200" height="675" fill="url(#glowAmber)"/>
+  <rect width="1200" height="675" fill="url(#glowAqua)"/>
+  <rect x="0" y="0" width="1200" height="4" fill="url(#titleGrad)"/>
+
+  <!-- Top Header -->
+  <g transform="translate(42, 30)">
+    <rect x="0" y="0" width="54" height="54" rx="12" fill="#081826" stroke="url(#boltGrad)" stroke-width="1.8"/>
+    <path d="M30 9L14 29H25.5L21.5 46L39.5 25H28L30 9Z" stroke="url(#boltGrad)" stroke-width="2.5" stroke-linejoin="round" fill="rgba(0,255,143,0.10)"/>
+    <text x="72" y="32" fill="url(#titleGrad)" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="36" font-weight="800" letter-spacing="1.6">LPGZ</text>
+    <text x="72" y="54" fill="#93B4CC" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="15.5" font-weight="500">Neural Lossless Compression · Drop-In libzstd Replacement</text>
+  </g>
+
+  <!-- Top-Right Brand Pill -->
+  <g transform="translate(972, 34)">
+    <rect width="186" height="30" rx="15" fill="#081826" stroke="#73E9D8" stroke-opacity="0.4" stroke-width="1.1"/>
+    <circle cx="17" cy="15" r="4" fill="#00FF8F"/>
+    <text x="30" y="19.5" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11.5" font-weight="700" letter-spacing="0.9">LISTENING POST</text>
+  </g>
+
+  <!-- 4 Hero KPI Cards (y=110, h=104, w=265, gap=18) -->
+  <g transform="translate(42, 110)">
+    <rect width="265" height="104" rx="11" fill="#081826" stroke="#00FF8F" stroke-opacity="0.42" stroke-width="1.2"/>
+    <rect width="265" height="3.5" rx="1.75" fill="#00FF8F"/>
+    <text x="18" y="28" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="0.9">COMPRESSION RATIO</text>
+    <text x="18" y="66" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="31" font-weight="800">35.87%</text>
+    <text x="18" y="89" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="11">beats zstd (36.82%) · 6/8 types</text>
+  </g>
+
+  <g transform="translate(325, 110)">
+    <rect width="265" height="104" rx="11" fill="#081826" stroke="#FE8F01" stroke-opacity="0.48" stroke-width="1.2"/>
+    <rect width="265" height="3.5" rx="1.75" fill="#FE8F01"/>
+    <text x="18" y="28" fill="#FE8F01" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="0.9">PEAK THROUGHPUT</text>
+    <text x="18" y="66" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="31" font-weight="800">372 MB/s</text>
+    <text x="18" y="89" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="11">decompress · 320 MB/s compress</text>
+  </g>
+
+  <g transform="translate(608, 110)">
+    <rect width="265" height="104" rx="11" fill="#081826" stroke="#73E9D8" stroke-opacity="0.44" stroke-width="1.2"/>
+    <rect width="265" height="3.5" rx="1.75" fill="#73E9D8"/>
+    <text x="18" y="28" fill="#73E9D8" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="0.9">SMALLER FOOTPRINT</text>
+    <text x="18" y="66" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="31" font-weight="800">−34%</text>
+    <text x="18" y="89" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="11">liblpgz vs libzstd · zero deps</text>
+  </g>
+
+  <g transform="translate(891, 110)">
+    <rect width="267" height="104" rx="11" fill="#081826" stroke="#46AFEA" stroke-opacity="0.48" stroke-width="1.2"/>
+    <rect width="267" height="3.5" rx="1.75" fill="#46AFEA"/>
+    <text x="18" y="28" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="0.9">LOSSLESS INTEGRITY</text>
+    <text x="18" y="66" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="31" font-weight="800">100%</text>
+    <text x="18" y="89" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="11">formally proven · SHA-256 exact</text>
+  </g>
+
+  <!-- LEFT PANEL: CATEGORIZED COMPRESSION RATIO (x=42, y=236, w=574, h=382) -->
+  <g transform="translate(42, 236)">
+    <rect width="574" height="382" rx="12" fill="#081826" stroke="#134367" stroke-width="1.2"/>
+    <rect width="574" height="3" rx="1.5" fill="url(#mintBar)"/>
+    <text x="22" y="30" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="15.5" font-weight="700" letter-spacing="0.4">COMPRESSION RATIO BY CATEGORY (% OF ORIGINAL)</text>
+    <text x="22" y="48" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="10.5">Lower is smaller · 6.44 MB real-world files</text>
+
+    <!-- Legend right-aligned inside panel -->
+    <g transform="translate(402, 37)">
+      <rect x="0" y="0" width="11" height="11" rx="2.5" fill="url(#zstdBar)"/>
+      <text x="16" y="9.5" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10.5">zstd</text>
+      <rect x="66" y="0" width="11" height="11" rx="2.5" fill="url(#mintBar)"/>
+      <text x="82" y="9.5" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">lpgz -6</text>
+    </g>
+
+    <!-- Scale: x0=116, max 55% -> 368.5px (6.7 px/%), label at x0+w+8 <= 554 -->
+    <g transform="translate(0, 72)">
+      <text x="104" y="15" text-anchor="end" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="600">HTML</text>
+      <rect x="116" y="2" width="107.8" height="9" rx="3" fill="url(#zstdBar)"/>
+      <text x="232" y="10" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10">16.09%</text>
+      <rect x="116" y="14" width="101.4" height="10" rx="3" fill="url(#mintBar)"/>
+      <text x="225" y="23" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">15.13%</text>
+    </g>
+
+    <g transform="translate(0, 112)">
+      <text x="104" y="15" text-anchor="end" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="600">JSON</text>
+      <rect x="116" y="2" width="128.6" height="9" rx="3" fill="url(#zstdBar)"/>
+      <text x="252" y="10" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10">19.19%</text>
+      <rect x="116" y="14" width="126.1" height="10" rx="3" fill="url(#mintBar)"/>
+      <text x="250" y="23" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">18.82%</text>
+    </g>
+
+    <g transform="translate(0, 152)">
+      <text x="104" y="15" text-anchor="end" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="600">Rust</text>
+      <rect x="116" y="2" width="160.4" height="9" rx="3" fill="url(#zstdBar)"/>
+      <text x="284" y="10" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10">23.94%</text>
+      <rect x="116" y="14" width="153.8" height="10" rx="3" fill="url(#mintBar)"/>
+      <text x="278" y="23" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">22.95%</text>
+    </g>
+
+    <g transform="translate(0, 192)">
+      <text x="104" y="15" text-anchor="end" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="600">C Source</text>
+      <rect x="116" y="2" width="183.2" height="9" rx="3" fill="url(#zstdBar)"/>
+      <text x="307" y="10" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10">27.34%</text>
+      <rect x="116" y="14" width="176.5" height="10" rx="3" fill="url(#mintBar)"/>
+      <text x="300" y="23" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">26.35%</text>
+    </g>
+
+    <g transform="translate(0, 232)">
+      <text x="104" y="15" text-anchor="end" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="600">CSV</text>
+      <rect x="116" y="2" width="226.3" height="9" rx="3" fill="url(#zstdBar)"/>
+      <text x="350" y="10" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10">33.77%</text>
+      <rect x="116" y="14" width="217.4" height="10" rx="3" fill="url(#mintBar)"/>
+      <text x="341" y="23" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">32.45%</text>
+    </g>
+
+    <g transform="translate(0, 272)">
+      <text x="104" y="15" text-anchor="end" fill="#F1F8FE" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="600">PDF</text>
+      <rect x="116" y="2" width="332.3" height="9" rx="3" fill="url(#zstdBar)"/>
+      <text x="456" y="10" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10">49.60%</text>
+      <rect x="116" y="14" width="320.1" height="10" rx="3" fill="url(#mintBar)"/>
+      <text x="444" y="23" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="10.5" font-weight="700">47.77%</text>
+    </g>
+
+    <!-- Aggregate Highlight -->
+    <g transform="translate(14, 318)">
+      <rect width="546" height="46" rx="8" fill="rgba(0,255,143,0.08)" stroke="#00FF8F" stroke-opacity="0.38" stroke-width="1"/>
+      <text x="90" y="20" text-anchor="end" fill="#00FF8F" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="800">TOTAL</text>
+      <text x="90" y="34" text-anchor="end" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="9.5">8 files</text>
+      <rect x="102" y="9" width="246.7" height="10" rx="3" fill="url(#zstdBar)"/>
+      <text x="357" y="18" fill="#86CAF3" font-family="Menlo, ui-monospace, monospace" font-size="10.5">36.82% (zstd)</text>
+      <rect x="102" y="24" width="240.3" height="12" rx="3" fill="url(#mintBar)"/>
+      <text x="351" y="34" fill="#00FF8F" font-family="Menlo, ui-monospace, monospace" font-size="11" font-weight="700">35.87% (lpgz -6)</text>
+    </g>
+  </g>
+
+  <!-- RIGHT PANEL: KEY CAPABILITIES (x=634, y=236, w=524, h=382) -->
+  <g transform="translate(634, 236)">
+    <rect width="524" height="382" rx="12" fill="#081826" stroke="#134367" stroke-width="1.2"/>
+    <rect width="524" height="3" rx="1.5" fill="url(#titleGrad)"/>
+    <text x="22" y="30" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="15.5" font-weight="700" letter-spacing="0.4">BUILT FOR PRODUCTION DROP-IN</text>
+    <text x="22" y="48" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="10.5">Pure Rust · zero external dependencies · cross-platform</text>
+
+    <!-- Pillar 1 -->
+    <g transform="translate(22, 70)">
+      <rect width="480" height="66" rx="9" fill="#05111B" stroke="#134367" stroke-width="1"/>
+      <rect x="0" y="0" width="4" height="66" rx="2" fill="#00FF8F"/>
+      <text x="18" y="24" fill="#00FF8F" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700">Drop-In libzstd C ABI, Rust API &amp; CLI</text>
+      <text x="18" y="44" fill="#93B4CC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Standard ZSTD_* C symbols, -1..-19 levels, pipes, and folder archives.</text>
+    </g>
+
+    <!-- Pillar 2 -->
+    <g transform="translate(22, 148)">
+      <rect width="480" height="66" rx="9" fill="#05111B" stroke="#134367" stroke-width="1"/>
+      <rect x="0" y="0" width="4" height="66" rx="2" fill="#FE8F01"/>
+      <text x="18" y="24" fill="#FE8F01" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700">Compact Binary With Embedded Neural Weights</text>
+      <text x="18" y="44" fill="#93B4CC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">524 KB shared library (−34% vs libzstd) and sub-700 KB standalone CLI.</text>
+    </g>
+
+    <!-- Pillar 3 -->
+    <g transform="translate(22, 226)">
+      <rect width="480" height="66" rx="9" fill="#05111B" stroke="#134367" stroke-width="1"/>
+      <rect x="0" y="0" width="4" height="66" rx="2" fill="#73E9D8"/>
+      <text x="18" y="24" fill="#73E9D8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700">Native SIMD &amp; Optional GPU Acceleration</text>
+      <text x="18" y="44" fill="#93B4CC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">ARM64 NEON, x86_64 AVX2/SSE4.1, hardware CRC-32, Metal/CUDA/ROCm.</text>
+    </g>
+
+    <!-- Pillar 4 -->
+    <g transform="translate(22, 304)">
+      <rect width="480" height="66" rx="9" fill="#05111B" stroke="#134367" stroke-width="1"/>
+      <rect x="0" y="0" width="4" height="66" rx="2" fill="#46AFEA"/>
+      <text x="18" y="24" fill="#86CAF3" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700">Pluggable Models &amp; Verified Lossless Round-Trip</text>
+      <text x="18" y="44" fill="#93B4CC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Swap stronger neural models at runtime with bit-exact decompression.</text>
+    </g>
+  </g>
+
+  <!-- Clean Footer -->
+  <text x="42" y="652" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="11.5">github.com/ListeningPost/lpgz</text>
+  <text x="1158" y="652" text-anchor="end" fill="#93B4CC" font-family="Menlo, ui-monospace, monospace" font-size="11.5">macOS · Linux · Windows · Arch AUR · MITNC-1.0</text>
+</svg>
