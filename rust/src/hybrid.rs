@@ -32,8 +32,7 @@ pub const LPZF_VERSION_HYBRID: u8 = 2;
 
 const MIN_MATCH: usize = 4;
 const HASH_BITS_FAST: usize = 18; // up to 256K entries (1 MiB)
-const HASH_BITS_DEEP: usize = 19; // 512K entries (2 MiB)
-const HASH_SIZE_DEEP: usize = 1 << HASH_BITS_DEEP;
+const HASH_BITS_DEEP: usize = 19; // up to 512K entries (2 MiB)
 const EMPTY_POS: u32 = u32::MAX;
 
 const CHUNK_KIND_RAW: u8 = 0;
@@ -370,15 +369,22 @@ fn parse_lz_fast(src: &[u8]) -> ParsedStreams {
         let mut best_off = 0usize;
         let mut best_pos = pos;
 
-        // 1. Check rep[0] (zero offset bits!)
-        let r0 = sb.rep[0];
-        if pos >= r0 && read_u32_le(src, pos - r0) == v4 {
-            best_len = MIN_MATCH + match_len_fast(src, pos - r0 + MIN_MATCH, pos + MIN_MATCH);
-            best_off = r0;
+        // 1. Check rep[0..3] (zero or 2-bit offset cost!)
+        for &r in &sb.rep {
+            if pos >= r && read_u32_le(src, pos - r) == v4 {
+                let ml = MIN_MATCH + match_len_fast(src, pos - r + MIN_MATCH, pos + MIN_MATCH);
+                if best_len == 0 || ml > best_len {
+                    best_len = ml;
+                    best_off = r;
+                    if best_len >= 64 {
+                        break;
+                    }
+                }
+            }
         }
 
         // 2. Check 8-byte hash (finds long matches across full 5 MiB cache)
-        if c8 != EMPTY_POS {
+        if best_len < 64 && c8 != EMPTY_POS {
             let cand = c8 as usize;
             if cand < pos && (pos - cand) <= HYBRID_WINDOW_SIZE && read_u64_le(src, cand) == v8 {
                 let mut p = pos;
@@ -461,6 +467,7 @@ fn find_best_chain(
     pos: usize,
     head: &[u32],
     prev: &[u32],
+    hbits: usize,
     rep: &[usize; 3],
     max_depth: usize,
 ) -> (usize, usize, i32) {
@@ -481,11 +488,17 @@ fn find_best_chain(
             }
         }
     }
+    if best_len >= 128 {
+        return (best_len, best_off, best_score);
+    }
 
-    let h = hash4(v4, HASH_BITS_DEEP);
+    let h = hash4(v4, hbits);
     let mut cand = head[h];
     let mut depth = 0usize;
     let min_cand = pos.saturating_sub(HYBRID_WINDOW_SIZE);
+    let src_len = src.len();
+    let mut check_ok = best_len >= MIN_MATCH && pos + best_len < src_len;
+    let mut check_byte = if check_ok { src[pos + best_len] } else { 0 };
 
     while cand != EMPTY_POS && depth < max_depth {
         let c = cand as usize;
@@ -493,7 +506,7 @@ fn find_best_chain(
             break;
         }
         // Quick byte check at current best_len to skip doomed candidates
-        if (best_len < MIN_MATCH || (pos + best_len < src.len() && src[c + best_len] == src[pos + best_len]))
+        if (best_len < MIN_MATCH || (check_ok && src[c + best_len] == check_byte))
             && read_u32_le(src, c) == v4
         {
             let ml = MIN_MATCH + match_len_fast(src, c + MIN_MATCH, pos + MIN_MATCH);
@@ -505,6 +518,10 @@ fn find_best_chain(
                 best_off = off;
                 if best_len >= 128 {
                     break;
+                }
+                check_ok = pos + best_len < src_len;
+                if check_ok {
+                    check_byte = src[pos + best_len];
                 }
             }
         }
@@ -523,7 +540,8 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         return sb.finish(src);
     }
 
-    let mut head = vec![EMPTY_POS; HASH_SIZE_DEEP];
+    let hbits = adaptive_hash_bits(len, HASH_BITS_DEEP);
+    let mut head = vec![EMPTY_POS; 1usize << hbits];
     let mut prev = vec![EMPTY_POS; len];
 
     let limit = len - 8;
@@ -531,16 +549,16 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
     let mut pos = 0usize;
 
     #[inline(always)]
-    fn insert(src: &[u8], p: usize, head: &mut [u32], prev: &mut [u32]) {
-        let h = hash4(read_u32_le(src, p), HASH_BITS_DEEP);
+    fn insert(src: &[u8], p: usize, head: &mut [u32], prev: &mut [u32], hbits: usize) {
+        let h = hash4(read_u32_le(src, p), hbits);
         prev[p] = head[h];
         head[h] = p as u32;
     }
 
     while pos <= limit {
         let (mut ml, mut off, mut score) =
-            find_best_chain(src, pos, &head, &prev, &sb.rep, max_depth);
-        insert(src, pos, &mut head, &mut prev);
+            find_best_chain(src, pos, &head, &prev, hbits, &sb.rep, max_depth);
+        insert(src, pos, &mut head, &mut prev, hbits);
 
         if ml < MIN_MATCH {
             pos += 1;
@@ -552,19 +570,26 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         // Lazy evaluation: check pos + 1 (and optionally pos + 2)
         if ml < 64 && pos + 1 <= limit {
             let (ml1, off1, score1) =
-                find_best_chain(src, pos + 1, &head, &prev, &sb.rep, max_depth / 2 + 1);
+                find_best_chain(src, pos + 1, &head, &prev, hbits, &sb.rep, max_depth / 2 + 1);
             if score1 > score + 6 {
-                insert(src, pos + 1, &mut head, &mut prev);
+                insert(src, pos + 1, &mut head, &mut prev, hbits);
                 match_pos = pos + 1;
                 ml = ml1;
                 off = off1;
                 score = score1;
 
                 if lazy2 && ml < 64 && pos + 2 <= limit {
-                    let (ml2, off2, score2) =
-                        find_best_chain(src, pos + 2, &head, &prev, &sb.rep, max_depth / 2 + 1);
+                    let (ml2, off2, score2) = find_best_chain(
+                        src,
+                        pos + 2,
+                        &head,
+                        &prev,
+                        hbits,
+                        &sb.rep,
+                        max_depth / 2 + 1,
+                    );
                     if score2 > score + 6 {
-                        insert(src, pos + 2, &mut head, &mut prev);
+                        insert(src, pos + 2, &mut head, &mut prev, hbits);
                         match_pos = pos + 2;
                         ml = ml2;
                         off = off2;
@@ -582,7 +607,7 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         let max_ins = if ml > 64 { 32 } else { ml };
         let mut inserted = 0usize;
         while p < insert_end && inserted < max_ins {
-            insert(src, p, &mut head, &mut prev);
+            insert(src, p, &mut head, &mut prev, hbits);
             p += 1;
             inserted += 1;
         }
@@ -827,7 +852,7 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
     out.extend_from_slice(&(parsed.extra_bits.len() as u32).to_le_bytes());
 
     let total_t = resolve_threads(opts.threads, 128);
-    if total_t >= 2 && (parsed.tokens.len() >= 16384 || parsed.literals.len() >= 65536) {
+    if total_t >= 2 && (parsed.tokens.len() >= 2048 || parsed.literals.len() >= 8192) {
         let mut lit_buf = Vec::new();
         let mut tok_buf = Vec::new();
         let mut off_buf = Vec::new();
@@ -841,10 +866,34 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
             ..*opts
         };
         std::thread::scope(|s| {
-            s.spawn(|| encode_substream(model, &parsed.literals, &lit_opts, &mut lit_buf));
-            s.spawn(|| encode_substream(model, &parsed.tokens, &meta_opts, &mut tok_buf));
-            s.spawn(|| encode_substream(model, &parsed.off_codes, &meta_opts, &mut off_buf));
+            let h_lit = if parsed.literals.len() >= 64 {
+                Some(s.spawn(|| encode_substream(model, &parsed.literals, &lit_opts, &mut lit_buf)))
+            } else {
+                encode_substream(model, &parsed.literals, &lit_opts, &mut lit_buf);
+                None
+            };
+            let h_tok = if parsed.tokens.len() >= 64 {
+                Some(s.spawn(|| encode_substream(model, &parsed.tokens, &meta_opts, &mut tok_buf)))
+            } else {
+                encode_substream(model, &parsed.tokens, &meta_opts, &mut tok_buf);
+                None
+            };
+            let h_off = if parsed.off_codes.len() >= 64 {
+                Some(s.spawn(|| encode_substream(model, &parsed.off_codes, &meta_opts, &mut off_buf)))
+            } else {
+                encode_substream(model, &parsed.off_codes, &meta_opts, &mut off_buf);
+                None
+            };
             encode_substream(model, &parsed.ext_len, &meta_opts, &mut ext_buf);
+            if let Some(h) = h_lit {
+                h.join().unwrap();
+            }
+            if let Some(h) = h_tok {
+                h.join().unwrap();
+            }
+            if let Some(h) = h_off {
+                h.join().unwrap();
+            }
         });
         out.extend_from_slice(&lit_buf);
         out.extend_from_slice(&tok_buf);
@@ -940,7 +989,7 @@ fn decompress_chunk(
             };
 
             let (literals, tokens, off_codes, ext_stream) = if threads >= 2
-                && (n_seq >= 16384 || lit_len >= 65536)
+                && (n_seq >= 2048 || lit_len >= 8192)
             {
                 let lit_nt = (threads.saturating_sub(2)).max(1);
                 let mut r_lit: Result<Vec<u8>, String> = Ok(Vec::new());
@@ -948,13 +997,34 @@ fn decompress_chunk(
                 let mut r_off: Result<Vec<u8>, String> = Ok(Vec::new());
                 let mut r_ext: Result<Vec<u8>, String> = Ok(Vec::new());
                 std::thread::scope(|s| {
-                    let h1 = s.spawn(|| decode_one(sub_slices[0], lit_len, lit_nt));
-                    let h2 = s.spawn(|| decode_one(sub_slices[1], n_seq, 1));
-                    let h3 = s.spawn(|| decode_one(sub_slices[2], off_code_len, 1));
+                    let h1 = if sub_slices[0].0 == SUBSTREAM_NEURAL {
+                        Some(s.spawn(|| decode_one(sub_slices[0], lit_len, lit_nt)))
+                    } else {
+                        r_lit = decode_one(sub_slices[0], lit_len, lit_nt);
+                        None
+                    };
+                    let h2 = if sub_slices[1].0 == SUBSTREAM_NEURAL {
+                        Some(s.spawn(|| decode_one(sub_slices[1], n_seq, 1)))
+                    } else {
+                        r_tok = decode_one(sub_slices[1], n_seq, 1);
+                        None
+                    };
+                    let h3 = if sub_slices[2].0 == SUBSTREAM_NEURAL {
+                        Some(s.spawn(|| decode_one(sub_slices[2], off_code_len, 1)))
+                    } else {
+                        r_off = decode_one(sub_slices[2], off_code_len, 1);
+                        None
+                    };
                     r_ext = decode_one(sub_slices[3], ext_len, 1);
-                    r_lit = h1.join().unwrap();
-                    r_tok = h2.join().unwrap();
-                    r_off = h3.join().unwrap();
+                    if let Some(h) = h1 {
+                        r_lit = h.join().unwrap();
+                    }
+                    if let Some(h) = h2 {
+                        r_tok = h.join().unwrap();
+                    }
+                    if let Some(h) = h3 {
+                        r_off = h.join().unwrap();
+                    }
                 });
                 (r_lit?, r_tok?, r_off?, r_ext?)
             } else {

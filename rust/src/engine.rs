@@ -506,6 +506,7 @@ struct FWState {
     w_lo: [f32; N_HEADS],
     bias_hi_q8: [i16; 16],
     bias_lo_q8: [i16; 16],
+    clean: bool,
 }
 
 impl FWState {
@@ -526,6 +527,7 @@ impl FWState {
                 w_lo: [0.35, 0.15, 0.15, 0.15, 0.0, 0.0],
                 bias_hi_q8: [0; 16],
                 bias_lo_q8: [0; 16],
+                clean: true,
             },
             NeuralTier::Balanced | NeuralTier::MaxRatio => Self {
                 hi0: vec![[0i8; 16]; HI0_SZ].into_boxed_slice(),
@@ -542,6 +544,7 @@ impl FWState {
                 w_lo: [0.35, 0.10, 0.10, 0.10, 0.10, 0.10],
                 bias_hi_q8: [0; 16],
                 bias_lo_q8: [0; 16],
+                clean: true,
             },
         }
     }
@@ -577,32 +580,41 @@ impl FWState {
     }
 
     fn reset_fast(&mut self) {
-        self.hi0[..FAST_HI0_SZ].fill([0; 16]);
-        self.hi1[..FAST_HI1_SZ].fill([0; 16]);
-        self.hi2[..FAST_HI2_SZ].fill([0; 16]);
-        self.lo0[..FAST_LO0_SZ].fill([0; 16]);
-        self.lo1[..FAST_LO1_SZ].fill([0; 16]);
-        self.lo2[..FAST_LO2_SZ].fill([0; 16]);
-        self.bias_hi_q8 = [0; 16];
-        self.bias_lo_q8 = [0; 16];
+        if !self.clean {
+            self.hi0[..FAST_HI0_SZ].fill([0; 16]);
+            self.hi1[..FAST_HI1_SZ].fill([0; 16]);
+            self.hi2[..FAST_HI2_SZ].fill([0; 16]);
+            self.lo0[..FAST_LO0_SZ].fill([0; 16]);
+            self.lo1[..FAST_LO1_SZ].fill([0; 16]);
+            self.lo2[..FAST_LO2_SZ].fill([0; 16]);
+            self.bias_hi_q8 = [0; 16];
+            self.bias_lo_q8 = [0; 16];
+        }
+        self.clean = false;
         self.w_hi = [0.35, 0.15, 0.15, 0.15, 0.0, 0.0];
         self.w_lo = [0.35, 0.15, 0.15, 0.15, 0.0, 0.0];
     }
 
     fn reset_full(&mut self) {
-        self.ensure_full();
-        self.hi0.fill([0; 16]);
-        self.hi1.fill([0; 16]);
-        self.hi2.fill([0; 16]);
-        self.hi3.fill([0; 16]);
-        self.hi4.fill([0; 16]);
-        self.lo0.fill([0; 16]);
-        self.lo1.fill([0; 16]);
-        self.lo2.fill([0; 16]);
-        self.lo3.fill([0; 16]);
-        self.lo4.fill([0; 16]);
-        self.bias_hi_q8 = [0; 16];
-        self.bias_lo_q8 = [0; 16];
+        let was_small = self.hi1.len() < HI1_SZ;
+        if was_small {
+            self.ensure_full();
+        }
+        if !self.clean {
+            self.hi0.fill([0; 16]);
+            self.hi1.fill([0; 16]);
+            self.hi2.fill([0; 16]);
+            self.hi3.fill([0; 16]);
+            self.hi4.fill([0; 16]);
+            self.lo0.fill([0; 16]);
+            self.lo1.fill([0; 16]);
+            self.lo2.fill([0; 16]);
+            self.lo3.fill([0; 16]);
+            self.lo4.fill([0; 16]);
+            self.bias_hi_q8 = [0; 16];
+            self.bias_lo_q8 = [0; 16];
+        }
+        self.clean = false;
         self.w_hi = [0.35, 0.10, 0.10, 0.10, 0.10, 0.10];
         self.w_lo = [0.35, 0.10, 0.10, 0.10, 0.10, 0.10];
     }
