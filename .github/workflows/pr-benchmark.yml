@@ -73,6 +73,19 @@ jobs:
         working-directory: work-head
         run: cargo build --release
 
+      - name: Cache 8-filetype real-world benchmark corpus
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/lpgz-pr-corpus
+          key: lpgz-pr-corpus-v1
+
+      - name: Ensure zstd reference CLI is installed
+        shell: bash
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+          fi
+
       - name: Run multi-level benchmark comparison
         shell: bash
         run: |
@@ -85,6 +98,8 @@ jobs:
             --head-label "${{ steps.refs.outputs.head_label }}" \
             --levels "${{ steps.refs.outputs.levels }}" \
             --runs 3 \
+            --corpus-dir ~/.cache/lpgz-pr-corpus \
+            --with-zstd \
             --repo-root work-head \
             --out-md pr_benchmark_report.md
           cat pr_benchmark_report.md >> "$GITHUB_STEP_SUMMARY"
