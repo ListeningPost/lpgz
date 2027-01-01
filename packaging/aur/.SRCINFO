@@ -1,6 +1,6 @@
 pkgbase = lpgz-git
 	pkgdesc = Neural lossless compressor (NeonFW-SLM) and drop-in zstd library/CLI replacement
-	pkgver = 0.2.0.r0.g93f9c91
+	pkgver = 0.2.0.r11.g8dd41ba
 	pkgrel = 1
 	url = https://github.com/ListeningPost/lpgz
 	arch = x86_64
@@ -9,6 +9,7 @@ pkgbase = lpgz-git
 	makedepends = cargo
 	makedepends = git
 	depends = gcc-libs
+	depends = glibc
 	optdepends = cuda: NVIDIA GPU compute acceleration (runtime-loaded)
 	optdepends = rocm-hip-runtime: AMD ROCm/HIP GPU compute acceleration (runtime-loaded)
 	provides = lpgz

@@ -9,7 +9,7 @@
     not(feature = "cpu-only")
 ))]
 mod imp {
-    use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+    use std::ffi::{c_char, c_int, c_uint, CStr};
     use std::mem::transmute;
     use std::sync::OnceLock;
 
