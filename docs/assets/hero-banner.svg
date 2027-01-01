@@ -75,6 +75,6 @@
     <rect width="266" height="3" rx="1.5" fill="#46AFEA"/>
     <text x="18" y="28" fill="#86CAF3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="0.8">FORMAL PROOF</text>
     <text x="18" y="66" fill="#F1F8FE" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="30" font-weight="800">Lean 4</text>
-    <text x="18" y="90" fill="#93B4CC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">37 theorems · 0 sorry</text>
+    <text x="18" y="90" fill="#93B4CC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">proven lossless · SHA-256 exact</text>
   </g>
 </svg>
