@@ -368,6 +368,8 @@ def render_markdown(
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Benchmark base vs head lpgz binaries across compression levels.")
     ap.add_argument("--base-bin", required=True, help="Path to target (base) lpgz binary")
     ap.add_argument("--head-bin", required=True, help="Path to incoming (head) lpgz binary")
