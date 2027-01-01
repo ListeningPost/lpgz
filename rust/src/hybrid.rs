@@ -69,7 +69,7 @@ fn hash8(v: u64, bits: usize) -> usize {
 /// fast 64-bit XOR for short matches and 16-byte SIMD (AArch64 NEON / x86_64 SSE2) for long matches.
 #[inline(always)]
 fn match_len_fast(src: &[u8], a: usize, b: usize) -> usize {
-    let max_len = src.len() - b;
+    let max_len = src.len() - a.max(b);
     let mut len = 0usize;
 
     // Fast path for short matches / immediate mismatches (< 8 bytes).
@@ -85,6 +85,8 @@ fn match_len_fast(src: &[u8], a: usize, b: usize) -> usize {
     {
         use std::arch::aarch64::*;
         let ptr = src.as_ptr();
+        // SAFETY: NEON is mandatory on all AArch64 targets; `max_len = src.len() - a.max(b)`
+        // guarantees both `a + len + 16 <= src.len()` and `b + len + 16 <= src.len()`.
         unsafe {
             while len + 16 <= max_len {
                 let va = vld1q_u8(ptr.add(a + len));
@@ -101,7 +103,8 @@ fn match_len_fast(src: &[u8], a: usize, b: usize) -> usize {
     {
         use std::arch::x86_64::*;
         let ptr = src.as_ptr();
-        // SAFETY: SSE2 is mandatory on all x86_64 targets; bounds verified by `len + 16 <= max_len`.
+        // SAFETY: SSE2 is mandatory on all x86_64 targets; `max_len = src.len() - a.max(b)`
+        // guarantees both `a + len + 16 <= src.len()` and `b + len + 16 <= src.len()`.
         unsafe {
             while len + 16 <= max_len {
                 let va = _mm_loadu_si128(ptr.add(a + len) as *const __m128i);

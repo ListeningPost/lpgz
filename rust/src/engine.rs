@@ -350,6 +350,8 @@ unsafe fn crc32_x86_pclmul(data: &[u8]) -> u32 {
     let mut c = _mm_extract_epi32::<1>(reduced) as u32;
 
     if rem > 0 {
+        // SAFETY: `ptr` was advanced by `data.len() - rem` bytes from `data.as_ptr()`,
+        // so `ptr..ptr + rem` is a valid subslice within `data`.
         let tail = std::slice::from_raw_parts(ptr, rem);
         c = crc32_slice4_init(c, tail);
     }
@@ -800,27 +802,29 @@ fn flush_rans_superchunk(ctx: &mut WorkerContext, sc_len: usize, out: &mut Vec<u
 
 fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &mut Vec<u8>) {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above.
-        unsafe { compress_block_fast_avx2(bb, ctx, data, out) };
+    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
+        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
+        unsafe { compress_block_fast_avx2(kern, bb, ctx, data, out) };
         return;
     }
-    compress_block_fast_impl::<simd::DefaultKernel>(bb, ctx, data, out);
+    compress_block_fast_impl(simd::DefaultKernel, bb, ctx, data, out);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn compress_block_fast_avx2(
+    kern: simd::x86::Avx2Kernel,
     bb: &Model,
     ctx: &mut WorkerContext,
     data: &[u8],
     out: &mut Vec<u8>,
 ) {
-    compress_block_fast_impl::<simd::x86::Avx2Kernel>(bb, ctx, data, out);
+    compress_block_fast_impl(kern, bb, ctx, data, out);
 }
 
 #[inline(always)]
 fn compress_block_fast_impl<K: simd::SimdKernel>(
+    kern: K,
     bb: &Model,
     ctx: &mut WorkerContext,
     data: &[u8],
@@ -974,7 +978,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                         ctx.fw.hi2.get_unchecked(s2),
                                     )
                                 };
-                                K::mix_fw_3_i8_to_i16(
+                                kern.mix_fw_3_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -982,7 +986,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_hi_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -1004,7 +1008,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2];
                             }
-                            K::mix_fw_3_i8_to_i16(
+                            kern.mix_fw_3_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -1024,7 +1028,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                 );
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -1057,7 +1061,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_3_i8_to_i16(
+                        kern.mix_fw_3_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -1066,7 +1070,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1077,7 +1081,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                         updated_hi = true;
                         let sym = hi[s];
                         if active_hi {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_hi_q8,
                                 &probs_q12[s],
                                 sym,
@@ -1093,7 +1097,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1102,19 +1106,19 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
                                     &probs_q12[s],
                                     sym,
@@ -1219,7 +1223,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                         ctx.fw.lo2.get_unchecked(s2),
                                     )
                                 };
-                                K::mix_fw_3_i8_to_i16(
+                                kern.mix_fw_3_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -1227,7 +1231,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_lo_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -1249,7 +1253,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2];
                             }
-                            K::mix_fw_3_i8_to_i16(
+                            kern.mix_fw_3_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -1261,7 +1265,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
@@ -1290,7 +1294,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_3_i8_to_i16(
+                        kern.mix_fw_3_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -1299,7 +1303,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1310,7 +1314,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                         updated_lo = true;
                         let sym = lo[s];
                         if active_lo {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_lo_q8,
                                 &probs_q12[s],
                                 sym,
@@ -1326,7 +1330,7 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1335,19 +1339,19 @@ fn compress_block_fast_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
                                     &probs_q12[s],
                                     sym,
@@ -1385,27 +1389,29 @@ fn decompress_block_fast(
     out: &mut [u8],
 ) -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above.
-        return unsafe { decompress_block_fast_avx2(bb, ctx, pay, out_len, out) };
+    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
+        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
+        return unsafe { decompress_block_fast_avx2(kern, bb, ctx, pay, out_len, out) };
     }
-    decompress_block_fast_impl::<simd::DefaultKernel>(bb, ctx, pay, out_len, out)
+    decompress_block_fast_impl(simd::DefaultKernel, bb, ctx, pay, out_len, out)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn decompress_block_fast_avx2(
+    kern: simd::x86::Avx2Kernel,
     bb: &Model,
     ctx: &mut WorkerContext,
     pay: &[u8],
     out_len: usize,
     out: &mut [u8],
 ) -> Result<(), String> {
-    decompress_block_fast_impl::<simd::x86::Avx2Kernel>(bb, ctx, pay, out_len, out)
+    decompress_block_fast_impl(kern, bb, ctx, pay, out_len, out)
 }
 
 #[inline(always)]
 fn decompress_block_fast_impl<K: simd::SimdKernel>(
+    kern: K,
     bb: &Model,
     ctx: &mut WorkerContext,
     pay: &[u8],
@@ -1585,7 +1591,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                         ctx.fw.hi2.get_unchecked(s2),
                                     )
                                 };
-                                K::mix_fw_3_i8_to_i16(
+                                kern.mix_fw_3_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -1593,7 +1599,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_hi_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -1615,7 +1621,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2];
                             }
-                            K::mix_fw_3_i8_to_i16(
+                            kern.mix_fw_3_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -1635,7 +1641,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                 );
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -1645,7 +1651,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
-                        let sym = K::rans_find_sym(&cum[s], v);
+                        let sym = kern.rans_find_sym(&cum[s], v);
                         let (c, f) = unsafe {
                             let c0 = *cum[s].get_unchecked(sym) as u32;
                             let c1 = *cum[s].get_unchecked(sym + 1) as u32;
@@ -1669,7 +1675,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_3_i8_to_i16(
+                        kern.mix_fw_3_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -1678,7 +1684,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1689,7 +1695,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                         updated_hi = true;
                         let sym = hi[s];
                         if active_hi {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_hi_q8,
                                 &probs_q12[s],
                                 sym,
@@ -1705,7 +1711,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1714,19 +1720,19 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
                                     &probs_q12[s],
                                     sym,
@@ -1833,7 +1839,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                         ctx.fw.lo2.get_unchecked(s2),
                                     )
                                 };
-                                K::mix_fw_3_i8_to_i16(
+                                kern.mix_fw_3_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -1841,7 +1847,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_lo_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -1863,7 +1869,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2];
                             }
-                            K::mix_fw_3_i8_to_i16(
+                            kern.mix_fw_3_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -1875,14 +1881,14 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
-                        let sym = K::rans_find_sym(&cum[s], v);
+                        let sym = kern.rans_find_sym(&cum[s], v);
                         let (c, f) = unsafe {
                             let c0 = *cum[s].get_unchecked(sym) as u32;
                             let c1 = *cum[s].get_unchecked(sym + 1) as u32;
@@ -1906,7 +1912,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_3_i8_to_i16(
+                        kern.mix_fw_3_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -1915,7 +1921,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -1926,7 +1932,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                         updated_lo = true;
                         let sym = lo[s];
                         if active_lo {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_lo_q8,
                                 &probs_q12[s],
                                 sym,
@@ -1942,7 +1948,7 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW_FAST {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -1951,19 +1957,19 @@ fn decompress_block_fast_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= FAST_SKIP_THRESH {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
                                     &probs_q12[s],
                                     sym,
@@ -2005,17 +2011,18 @@ fn compress_block_5layer(
     bb_warmup: usize,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above.
-        unsafe { compress_block_5layer_avx2(bb, ctx, data, out, skip_thresh, bb_warmup) };
+    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
+        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
+        unsafe { compress_block_5layer_avx2(kern, bb, ctx, data, out, skip_thresh, bb_warmup) };
         return;
     }
-    compress_block_5layer_impl::<simd::DefaultKernel>(bb, ctx, data, out, skip_thresh, bb_warmup);
+    compress_block_5layer_impl(simd::DefaultKernel, bb, ctx, data, out, skip_thresh, bb_warmup);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn compress_block_5layer_avx2(
+    kern: simd::x86::Avx2Kernel,
     bb: &Model,
     ctx: &mut WorkerContext,
     data: &[u8],
@@ -2023,11 +2030,12 @@ unsafe fn compress_block_5layer_avx2(
     skip_thresh: u32,
     bb_warmup: usize,
 ) {
-    compress_block_5layer_impl::<simd::x86::Avx2Kernel>(bb, ctx, data, out, skip_thresh, bb_warmup);
+    compress_block_5layer_impl(kern, bb, ctx, data, out, skip_thresh, bb_warmup);
 }
 
 #[inline(always)]
 fn compress_block_5layer_impl<K: simd::SimdKernel>(
+    kern: K,
     bb: &Model,
     ctx: &mut WorkerContext,
     data: &[u8],
@@ -2191,7 +2199,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                         ctx.fw.hi4.get_unchecked(s4),
                                     )
                                 };
-                                K::mix_fw_5_i8_to_i16(
+                                kern.mix_fw_5_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -2201,7 +2209,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_hi_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -2225,7 +2233,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            K::mix_fw_5_i8_to_i16(
+                            kern.mix_fw_5_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -2247,7 +2255,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                 );
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -2281,7 +2289,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_5_i8_to_i16(
+                        kern.mix_fw_5_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -2292,7 +2300,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -2303,7 +2311,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                         updated_hi = true;
                         let sym = hi[s];
                         if active_hi {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_hi_q8,
                                 &probs_q12[s],
                                 sym,
@@ -2319,7 +2327,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -2328,31 +2336,31 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
                                     &probs_q12[s],
                                     sym,
                                     lr2,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi3.get_unchecked_mut(slot_hi[s][3]),
                                     &probs_q12[s],
                                     sym,
                                     lr3,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi4.get_unchecked_mut(slot_hi[s][4]),
                                     &probs_q12[s],
                                     sym,
@@ -2466,7 +2474,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                         ctx.fw.lo4.get_unchecked(s4),
                                     )
                                 };
-                                K::mix_fw_5_i8_to_i16(
+                                kern.mix_fw_5_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -2476,7 +2484,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_lo_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -2500,7 +2508,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            K::mix_fw_5_i8_to_i16(
+                            kern.mix_fw_5_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -2514,7 +2522,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
@@ -2545,7 +2553,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_5_i8_to_i16(
+                        kern.mix_fw_5_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -2556,7 +2564,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -2567,7 +2575,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                         updated_lo = true;
                         let sym = lo[s];
                         if active_lo {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_lo_q8,
                                 &probs_q12[s],
                                 sym,
@@ -2583,7 +2591,7 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -2592,31 +2600,31 @@ fn compress_block_5layer_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
                                     &probs_q12[s],
                                     sym,
                                     lr2,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo3.get_unchecked_mut(slot_lo[s][3]),
                                     &probs_q12[s],
                                     sym,
                                     lr3,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo4.get_unchecked_mut(slot_lo[s][4]),
                                     &probs_q12[s],
                                     sym,
@@ -2657,13 +2665,14 @@ fn decompress_block_5layer(
     bb_warmup: usize,
 ) -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: AVX2 availability verified above.
+    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
+        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
         return unsafe {
-            decompress_block_5layer_avx2(bb, ctx, pay, out_len, out, skip_thresh, bb_warmup)
+            decompress_block_5layer_avx2(kern, bb, ctx, pay, out_len, out, skip_thresh, bb_warmup)
         };
     }
-    decompress_block_5layer_impl::<simd::DefaultKernel>(
+    decompress_block_5layer_impl(
+        simd::DefaultKernel,
         bb,
         ctx,
         pay,
@@ -2677,6 +2686,7 @@ fn decompress_block_5layer(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn decompress_block_5layer_avx2(
+    kern: simd::x86::Avx2Kernel,
     bb: &Model,
     ctx: &mut WorkerContext,
     pay: &[u8],
@@ -2685,7 +2695,8 @@ unsafe fn decompress_block_5layer_avx2(
     skip_thresh: u32,
     bb_warmup: usize,
 ) -> Result<(), String> {
-    decompress_block_5layer_impl::<simd::x86::Avx2Kernel>(
+    decompress_block_5layer_impl(
+        kern,
         bb,
         ctx,
         pay,
@@ -2698,6 +2709,7 @@ unsafe fn decompress_block_5layer_avx2(
 
 #[inline(always)]
 fn decompress_block_5layer_impl<K: simd::SimdKernel>(
+    kern: K,
     bb: &Model,
     ctx: &mut WorkerContext,
     pay: &[u8],
@@ -2887,7 +2899,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                         ctx.fw.hi4.get_unchecked(s4),
                                     )
                                 };
-                                K::mix_fw_5_i8_to_i16(
+                                kern.mix_fw_5_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -2897,7 +2909,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_hi_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -2921,7 +2933,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_hi[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            K::mix_fw_5_i8_to_i16(
+                            kern.mix_fw_5_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -2943,7 +2955,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                 );
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_hi[s], w0_hi);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                         if run_bb {
                             bb_h_computed = true;
@@ -2953,7 +2965,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
-                        let sym = K::rans_find_sym(&cum[s], v);
+                        let sym = kern.rans_find_sym(&cum[s], v);
                         let (c, f) = unsafe {
                             let c0 = *cum[s].get_unchecked(sym) as u32;
                             let c1 = *cum[s].get_unchecked(sym + 1) as u32;
@@ -2979,7 +2991,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_5_i8_to_i16(
+                        kern.mix_fw_5_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -2990,7 +3002,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -3001,7 +3013,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                         updated_hi = true;
                         let sym = hi[s];
                         if active_hi {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_hi_q8,
                                 &probs_q12[s],
                                 sym,
@@ -3017,7 +3029,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_hi[s][k]);
                                 ctx.fw.w_hi[k + 1] = (ctx.fw.w_hi[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -3026,31 +3038,31 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi0.get_unchecked_mut(slot_hi[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi1.get_unchecked_mut(slot_hi[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi2.get_unchecked_mut(slot_hi[s][2]),
                                     &probs_q12[s],
                                     sym,
                                     lr2,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi3.get_unchecked_mut(slot_hi[s][3]),
                                     &probs_q12[s],
                                     sym,
                                     lr3,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.hi4.get_unchecked_mut(slot_hi[s][4]),
                                     &probs_q12[s],
                                     sym,
@@ -3166,7 +3178,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                         ctx.fw.lo4.get_unchecked(s4),
                                     )
                                 };
-                                K::mix_fw_5_i8_to_i16(
+                                kern.mix_fw_5_i8_to_i16(
                                     v0,
                                     v1,
                                     v2,
@@ -3176,7 +3188,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                     &ctx.fw.bias_lo_q8,
                                     &mut m_q8[s],
                                 );
-                                K::softmax_quantize_i16(
+                                kern.softmax_quantize_i16(
                                     &m_q8[s],
                                     &mut probs_q12[s],
                                     &mut cum[s],
@@ -3200,7 +3212,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                             if upd_gate {
                                 r_lo[s] = [*v0, *v1, *v2, *v3, *v4];
                             }
-                            K::mix_fw_5_i8_to_i16(
+                            kern.mix_fw_5_i8_to_i16(
                                 v0,
                                 v1,
                                 v2,
@@ -3214,14 +3226,14 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                 bb.forward_lo(&bb_h[s], hi[s], &mut bb_lg_lo[s]);
                                 add_bb_logits_q8(&mut m_q8[s], &bb_lg_lo[s], w0_lo);
                             }
-                            K::softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
+                            kern.softmax_quantize_i16(&m_q8[s], &mut probs_q12[s], &mut cum[s]);
                         }
                     }
 
                     for s in 0..4 {
                         let xs = x[s];
                         let v = xs & (TFREQ - 1);
-                        let sym = K::rans_find_sym(&cum[s], v);
+                        let sym = kern.rans_find_sym(&cum[s], v);
                         let (c, f) = unsafe {
                             let c0 = *cum[s].get_unchecked(sym) as u32;
                             let c1 = *cum[s].get_unchecked(sym + 1) as u32;
@@ -3247,7 +3259,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                             )
                         };
                         let mut ms_q8 = [0i16; 16];
-                        K::mix_fw_5_i8_to_i16(
+                        kern.mix_fw_5_i8_to_i16(
                             v0,
                             v1,
                             v2,
@@ -3258,7 +3270,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                             &mut ms_q8,
                         );
                         let mut dummy_cum = [0u16; 17];
-                        K::softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
+                        kern.softmax_quantize_i16(&ms_q8, &mut probs_q12[s], &mut dummy_cum);
                     }
                 }
 
@@ -3269,7 +3281,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                         updated_lo = true;
                         let sym = lo[s];
                         if active_lo {
-                            K::update_bias_row_int(
+                            kern.update_bias_row_int(
                                 &mut ctx.fw.bias_lo_q8,
                                 &probs_q12[s],
                                 sym,
@@ -3285,7 +3297,7 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                                     .clamp(-0.30, 3.125);
                             }
                             for k in 0..N_FW {
-                                let d = K::dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
+                                let d = kern.dot_grad_i8_int(&probs_q12[s], sym, &r_lo[s][k]);
                                 ctx.fw.w_lo[k + 1] = (ctx.fw.w_lo[k + 1] * (1.0 - WD_GATE)
                                     - lrg * d
                                     - L1_GATE)
@@ -3294,31 +3306,31 @@ fn decompress_block_5layer_impl<K: simd::SimdKernel>(
                         }
                         if freq[s] <= skip_thresh {
                             unsafe {
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo0.get_unchecked_mut(slot_lo[s][0]),
                                     &probs_q12[s],
                                     sym,
                                     lr0,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo1.get_unchecked_mut(slot_lo[s][1]),
                                     &probs_q12[s],
                                     sym,
                                     lr1,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo2.get_unchecked_mut(slot_lo[s][2]),
                                     &probs_q12[s],
                                     sym,
                                     lr2,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo3.get_unchecked_mut(slot_lo[s][3]),
                                     &probs_q12[s],
                                     sym,
                                     lr3,
                                 );
-                                K::update_i8_row_int(
+                                kern.update_i8_row_int(
                                     ctx.fw.lo4.get_unchecked_mut(slot_lo[s][4]),
                                     &probs_q12[s],
                                     sym,

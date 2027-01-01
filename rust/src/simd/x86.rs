@@ -927,13 +927,29 @@ unsafe fn sse41_update_bias_row(row: &mut [f32; 16], g: &[f32; 16], lr: f32, dec
 
 /* ============================== Hoisted AVX2 Kernel ============================== */
 
-/// Zero-sized kernel for block-level hoisted AVX2 loops (eliminates per-nibble CPUID checks
+/// Zero-sized proof token for block-level hoisted AVX2 loops (eliminates per-nibble CPUID checks
 /// and allows LLVM to inline every AVX2 intrinsic directly into the rANS inner loop).
-pub(crate) struct Avx2Kernel;
+///
+/// The private field guarantees an instance can only be constructed after `try_new()` verifies
+/// `is_x86_feature_detected!("avx2")` on the current CPU.
+#[derive(Clone, Copy)]
+pub(crate) struct Avx2Kernel(());
+
+impl Avx2Kernel {
+    #[inline]
+    pub(crate) fn try_new() -> Option<Self> {
+        if is_x86_feature_detected!("avx2") {
+            Some(Self(()))
+        } else {
+            None
+        }
+    }
+}
 
 impl super::SimdKernel for Avx2Kernel {
     #[inline(always)]
     fn mix_fw_3_i8_to_i16(
+        self,
         r0: &[i8; 16],
         r1: &[i8; 16],
         r2: &[i8; 16],
@@ -941,11 +957,13 @@ impl super::SimdKernel for Avx2Kernel {
         bias_q8: &[i16; 16],
         out_q8: &mut [i16; 16],
     ) {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_mix_fw_3_i8_to_i16(r0, r1, r2, gw, bias_q8, out_q8) }
     }
 
     #[inline(always)]
     fn mix_fw_5_i8_to_i16(
+        self,
         r0: &[i8; 16],
         r1: &[i8; 16],
         r2: &[i8; 16],
@@ -955,40 +973,48 @@ impl super::SimdKernel for Avx2Kernel {
         bias_q8: &[i16; 16],
         out_q8: &mut [i16; 16],
     ) {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_mix_fw_5_i8_to_i16(r0, r1, r2, r3, r4, gw, bias_q8, out_q8) }
     }
 
     #[inline(always)]
     fn softmax_quantize_i16(
+        self,
         logits_q8: &[i16; 16],
         probs_q12: &mut [u16; 16],
         cum: &mut [u16; 17],
     ) {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_softmax_quantize_i16(logits_q8, probs_q12, cum) }
     }
 
     #[inline(always)]
-    fn rans_find_sym(cum: &[u16; 17], v: u32) -> usize {
+    fn rans_find_sym(self, cum: &[u16; 17], v: u32) -> usize {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_rans_find_sym(cum, v) }
     }
 
     #[inline(always)]
-    fn update_i8_row_int(row: &mut [i8; 16], probs_q12: &[u16; 16], sym: usize, lr_q4: i16) {
+    fn update_i8_row_int(self, row: &mut [i8; 16], probs_q12: &[u16; 16], sym: usize, lr_q4: i16) {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_update_i8_row_int(row, probs_q12, sym, lr_q4) }
     }
 
     #[inline(always)]
     fn update_bias_row_int(
+        self,
         bias_q8: &mut [i16; 16],
         probs_q12: &[u16; 16],
         sym: usize,
         lr_bias_q8: i16,
     ) {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_update_bias_row_int(bias_q8, probs_q12, sym, lr_bias_q8) }
     }
 
     #[inline(always)]
-    fn dot_grad_i8_int(probs_q12: &[u16; 16], sym: usize, row: &[i8; 16]) -> f32 {
+    fn dot_grad_i8_int(self, probs_q12: &[u16; 16], sym: usize, row: &[i8; 16]) -> f32 {
+        // SAFETY: `self` can only be constructed via `Avx2Kernel::try_new()` after verifying AVX2.
         unsafe { avx2_dot_grad_i8_int(probs_q12, sym, row) }
     }
 }
