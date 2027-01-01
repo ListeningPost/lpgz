@@ -1,77 +1,102 @@
-# Pied Piper / LPGZ (`*.lp.gz`)
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="Pied Piper // LPGZ — Listening Post Neural-First Lossless Compression" width="100%" />
+</p>
 
-**LPGZ** is a formalized, AI-only lossless file and directory compressor focused on speed on Apple Silicon / ARM64 NEON.
+<p align="center">
+  <a href="https://github.com/ListeningPost/pied-piper/actions"><img src="https://img.shields.io/badge/Rust-pure%20std%20%7C%200%20crates-00FF8F?style=flat-square&labelColor=05111B" alt="Rust pure std" /></a>
+  <a href="lean/"><img src="https://img.shields.io/badge/Lean%204-22%20theorems%20%7C%200%20sorry-46AFEA?style=flat-square&labelColor=05111B" alt="Lean 4 Verified" /></a>
+  <a href="include/lpgz_zstd.h"><img src="https://img.shields.io/badge/Drop--In-libzstd%20C%20ABI%20%26%20CLI-FE8F01?style=flat-square&labelColor=05111B" alt="Drop-in zstd" /></a>
+  <a href="shaders/"><img src="https://img.shields.io/badge/GPU-Metal%20%7C%20CUDA%20%7C%20ROCm%20%7C%20CPU--Only-73E9D8?style=flat-square&labelColor=05111B" alt="GPU Acceleration" /></a>
+  <a href="packaging/aur/PKGBUILD"><img src="https://img.shields.io/badge/AUR-pied--piper--lpgz--git-00FF8F?style=flat-square&labelColor=05111B" alt="AUR" /></a>
+</p>
 
-The sole source of compression is neural sequence modeling coupled with an exact probability serializer — there is no LZ77, DEFLATE, BWT, or Huffman dictionary anywhere in the codec.
+**Pied Piper (`lpgz` / `*.lp.gz`)** is a formally verified, cross-platform Rust lossless compression library, C ABI (`libzstd` drop-in), and CLI built by [Listening Post](https://huggingface.co/listeningpost). Powered by **NeonFW-SLM** (pretrained 90 KB `NSLM0001` neural backbone + multi-scale online-SGD `int8` fast-weight neural layers + neural gate + 4-way branchless rANS), it beats `zstd` on unseen multi-filetype compression ratio while shipping in a **34% smaller shared library** (`523.6 KB` vs `796 KB` `libzstd.dylib`).
 
-## Architecture
+---
 
-Each input is partitioned into independent 256 KB blocks compressed and decompressed in parallel across CPU cores via `pthreads`. Within each block, bytes are factorized into high and low 4-bit nibbles and predicted sequentially by four components:
+## Unseen Real-World Benchmarks (Apple M6, `-O2`, 3-Run Median)
 
-1. **Pretrained Neural Backbone (`models/neon_slm.bin`, ~90 KB `NSLM0001`)**  
-   Byte-lag embeddings (`x[t-1..t-4]` plus first-order delta `(p1 - p2) & 255`) feed a `SiLU` hidden layer and nibble-factorized `hi`/`lo` heads producing base logits for $P(\text{byte} \mid x_{t-1..t-4})$.
-2. **Multi-Scale Online-SGD Fast-Weight Neural Layers**  
-   Per-block test-time adaptation layers updated via online SGD after every observed symbol. Because encoder and decoder execute identical deterministic updates on the same causal context, fast weights require zero side-channel overhead.
-3. **Neural Gate**  
-   Combines pretrained backbone predictions with multi-scale fast-weight neural logits into a calibrated, strictly positive 16-symbol nibble PMF.
-4. **FIFO Range Coder (`cli/range_coder.h`)**  
-   Exact integer range coder that serializes predicted nibble distributions into a bit-exact bitstream and decodes them back in FIFO order. Range coding performs no modeling of its own.
+<p align="center">
+  <img src="docs/assets/bench-ratio.svg" alt="Compression Ratio vs zstd across 8 unseen filetypes" width="100%" />
+</p>
 
-### LPGZ v1 Container Format
+<p align="center">
+  <img src="docs/assets/bench-speed-size.svg" alt="Throughput and Compiled Binary Footprint vs zstd" width="100%" />
+</p>
 
-- **Header (32 B):** `"LPGZ"` magic, version, mode (`0` = file, `1` = directory), flags, original size, item count, manifest offset.
-- **Payloads:** Per-item block table (`n_blocks` + relative offsets/lengths) followed by independently range-coded 256 KB blocks.
-- **Manifest:** Per-item relative path, POSIX permissions, original size, CRC-32 checksum, and payload span.
+| File | Size | `zstd` (Ratio · C / D) | **`lpgz -3`** (Ratio · C / D) | **`lpgz -6`** (Ratio · C / D) | SHA-256 |
+|---|---:|---|---|---|:-:|
+| `rfc1951.txt` *(RFC text)* | 36 KB | 31.88% · 14.7 / 15.2 MB/s | 36.26% · **16.3 / 15.8 MB/s** | 32.81% · 13.9 / 15.4 MB/s | PASS |
+| `rust_lib.rs` *(Rust src)* | 171 KB | 23.94% · 71.3 / 70.6 MB/s | 26.41% · 49.2 / 49.2 MB/s | **22.95%** · 42.7 / 49.5 MB/s | PASS |
+| `gitignore_all.json` *(GitHub API JSON)* | 281 KB | 19.19% · 107.7 / 118.2 MB/s | 21.45% · 96.1 / 101.3 MB/s | **18.82%** · 58.4 / 71.6 MB/s | PASS |
+| `sqlite_shell.c` *(C src)* | 529 KB | 27.34% · 158.9 / 204.9 MB/s | 30.18% · 105.6 / 113.7 MB/s | **26.35%** · 75.9 / 107.1 MB/s | PASS |
+| `wiki_comp.html` *(Wikipedia HTML)* | 662 KB | 16.09% · 196.8 / 246.8 MB/s | 17.73% · 156.8 / 159.6 MB/s | **15.13%** · 118.6 / 165.6 MB/s | PASS |
+| `moby_dick.txt` *(English prose)* | 1.18 MB | 39.43% · 212.4 / 362.6 MB/s | 44.27% · 97.5 / 107.4 MB/s | 40.38% · 58.8 / 101.2 MB/s | PASS |
+| `world_cities.csv` *(Tabular CSV)* | 1.52 MB | 33.77% · 274.3 / 481.6 MB/s | 35.77% · 115.9 / 137.4 MB/s | **32.45%** · 69.2 / 132.8 MB/s | PASS |
+| `arxiv_paper.pdf` *(PDF binary)* | 2.11 MB | 49.60% · 498.2 / 685.9 MB/s | 52.16% · **320.2 / 371.9 MB/s** | **47.77%** · 115.4 / **354.5 MB/s** | PASS |
+| **Aggregate (8 files)** | **6.44 MB** | **36.82%** | **39.59%** | **35.87%** *(beats `zstd`)* | **ALL PASS** |
 
-## Build & CLI Usage
+---
 
-Requires `clang` (ARM64 NEON recommended) and `pthreads`.
+## Quick Start
+
+### Build (`cargo`, zero external crate dependencies)
+```bash
+# Default release build (-O2, thin LTO, lazy Metal/CUDA/ROCm GPU + NEON/AVX2 SIMD)
+cargo build --release
+
+# Strict CPU-only build (zero GPU runtime code)
+cargo build --release --no-default-features --features zstd-symbols,cpu-only
+
+# Run full Rust unit tests + C99 libzstd ABI suite + binary size audit
+./scripts/build_all.sh
+```
+
+### CLI Usage (Dual Mode: `zstd` Drop-In + `lpgz` Directory Archives)
+```bash
+# zstd-compatible flags (files or stdin/stdout)
+lpgz -6 input.bin -o input.lp.gz
+lpgz -d input.lp.gz -o output.bin
+cat payload.json | lpgz -3 -c | lpgz -dc > restored.json
+
+# Directory archiving
+lpgz compress ./my_folder -o backup.lp.gz
+lpgz decompress backup.lp.gz -d ./restored
+
+# GPU / CPU-only / custom drop-in neural model
+lpgz -6 --cpu-only input.bin -o out.lp.gz
+LPGZ_MODEL=/path/to/newer_model.bin lpgz -6 input.bin -o out.lp.gz
+```
+
+### Drop-In Rust `zstd` API & C ABI (`include/lpgz_zstd.h`)
+```rust
+let compressed = lpgz::bulk::compress(data, 6)?;
+let restored   = lpgz::bulk::decompress(&compressed, data.len())?;
+```
+```c
+#include "lpgz_zstd.h"
+size_t csize = ZSTD_compress(dst, dstCap, src, srcSize, 6);
+size_t dsize = ZSTD_decompress(out, outCap, dst, csize);
+```
+
+### Arch Linux (AUR)
+```bash
+cd packaging/aur && makepkg -si
+```
+
+---
+
+## Pluggable Drop-In Neural Models (`NeuralBackbone`)
+Newer or larger pretrained models drop in without changing the container, entropy coder, C ABI, or Lean completeness proof:
+- Implement `NeuralBackbone` (`rust/src/model.rs`) or ship a versioned `NSLM0002+` binary.
+- Load at runtime via `-m`, `LPGZ_MODEL`, `Compressor::with_model(...)`, or `LPGZ_createCCtxWithModel(...)`.
+
+## Lean 4 Formal Verification (`lean/`)
+`lean/Lpgz/` formally proves lossless completeness (`∀ bs, decompress (compress bs) = some bs`), injectivity, Kraft equality (`Σ freq = 4096`), 4-way interleaved rANS lockstep invariance, epoch-invalidated CDF cache equivalence, multi-tier `LPZF` framing, and drop-in `NeuralBackboneSpec` universality — **17/17 jobs, 0 `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only**.
 
 ```bash
-# Build cli/lpgz (-O3 -march=native)
-make build
-
-# Compress a file or directory
-./cli/lpgz compress <input|dir> -o <archive.lp.gz> [-m models/neon_slm.bin]
-
-# Decompress an archive
-./cli/lpgz decompress <archive.lp.gz> [-d <outdir>] [-m models/neon_slm.bin]
-
-# Run bit-exact single-file and directory round-trip tests
-make test
+cd lean && lake build
 ```
 
-## Formal Verification (`lean/`)
-
-The `lean/` directory contains a Lean 4 formalization (`Lpgz`) proving lossless round-trip completeness of the probability mass function invariants and FIFO range-coding / decoding pipeline.
-
-```bash
-make lean
-# runs: cd lean && /opt/homebrew/bin/lake build
-```
-
-## Benchmarks (`bench/bench_all.py`)
-
-The benchmark harness compares `lpgz` against `tar.gz` (`gzip -6`), `zip`, and `zstd` across:
-
-- 7 core corpus files (source code, markdown, JSON telemetry, ARM64 binary, PPM image, random, mixed)
-- Deterministic size sweeps from 4 KB to 4 MB
-- Directory archiving and extraction
-- Compression ratio (%), compress/decompress throughput (MB/s), and 100% SHA-256 bit-exact round-trip verification
-
-```bash
-make bench
-# runs: python3 bench/bench_all.py
-```
-
-## Repository Layout
-
-```
-cli/        C implementation (lpgz.c, range_coder.h, NEON kernels & prototypes)
-lean/       Lean 4 formal completeness proof (Lpgz)
-bench/      Benchmark harness and corpus generators
-models/     Pretrained 90 KB neural backbone (neon_slm.bin)
-src/        PyTorch model definitions
-train/      Backbone training scripts
-Makefile    Build, test, Lean verification, and benchmark targets
-```
+## Architecture Diagram
+Open [`docs/architecture.html`](docs/architecture.html) for the interactive Listening Post–branded system diagram.

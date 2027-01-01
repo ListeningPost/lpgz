@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#134367" stroke-opacity="0.32" stroke-width="0.7"/>
+    </pattern>
+    <radialGradient id="glowMint" cx="18%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#00FF8F" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#00FF8F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="84%" cy="22%" r="46%">
+      <stop offset="0%" stop-color="#FE8F01" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FE8F01" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAqua" cx="62%" cy="92%" r="40%">
+      <stop offset="0%" stop-color="#73E9D8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#73E9D8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00FF8F"/>
+      <stop offset="50%" stop-color="#73E9D8"/>
+      <stop offset="100%" stop-color="#FE8F01"/>
+    </linearGradient>
+    <linearGradient id="boltGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FE8F01"/>
+      <stop offset="55%" stop-color="#73E9D8"/>
+      <stop offset="100%" stop-color="#00FF8F"/>
+    </linearGradient>
+    <linearGradient id="topBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00FF8F"/>
+      <stop offset="50%" stop-color="#73E9D8"/>
+      <stop offset="100%" stop-color="#FE8F01"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base Canvas -->
+  <rect width="1200" height="320" rx="16" fill="#05111B"/>
+  <rect width="1200" height="320" rx="16" fill="url(#grid)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#glowMint)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#glowAmber)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#glowAqua)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="15.5" fill="none" stroke="#134367" stroke-width="1.5"/>
+  <rect x="24" y="0" width="1152" height="3" rx="1.5" fill="url(#topBar)"/>
+
+  <!-- Subtle Right-Side Neural Constellation -->
+  <g opacity="0.28" stroke="#73E9D8" stroke-width="1">
+    <line x1="930" y1="62" x2="1015" y2="95"/>
+    <line x1="1015" y1="95" x2="1110" y2="58"/>
+    <line x1="1015" y1="95" x2="1070" y2="148"/>
+    <line x1="930" y1="62" x2="965" y2="145"/>
+    <line x1="965" y1="145" x2="1070" y2="148"/>
+    <line x1="1070" y1="148" x2="1148" y2="122"/>
+    <circle cx="930" cy="62" r="3.5" fill="#00FF8F" stroke="none"/>
+    <circle cx="1015" cy="95" r="4.5" fill="#73E9D8" stroke="none"/>
+    <circle cx="1110" cy="58" r="3.5" fill="#FE8F01" stroke="none"/>
+    <circle cx="965" cy="145" r="3" fill="#00FF8F" stroke="none"/>
+    <circle cx="1070" cy="148" r="4" fill="#FE8F01" stroke="none"/>
+    <circle cx="1148" cy="122" r="3" fill="#73E9D8" stroke="none"/>
+  </g>
+
+  <!-- Brand Pill Top-Right -->
+  <g transform="translate(946, 28)">
+    <rect width="218" height="28" rx="14" fill="#081826" stroke="#73E9D8" stroke-opacity="0.35" stroke-width="1"/>
+    <circle cx="18" cy="14" r="4" fill="#00FF8F"/>
+    <text x="30" y="18" fill="#F1F8FE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="0.8">LISTENING POST</text>
+    <text x="148" y="18" fill="#73E9D8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="500">| LPGZ</text>
+  </g>
+
+  <!-- Listening Post Geometric Bolt Mark + Title -->
+  <g transform="translate(46, 46)">
+    <rect x="0" y="2" width="56" height="56" rx="12" fill="#081826" stroke="url(#boltGrad)" stroke-width="1.8"/>
+    <path d="M31 11L15 31H27L23 49L41 27H29L31 11Z" stroke="url(#boltGrad)" stroke-width="2.6" stroke-linejoin="round" fill="rgba(0,255,143,0.12)"/>
+
+    <text x="74" y="34" fill="url(#titleGrad)" font-family="'Tomorrow', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="38" font-weight="800" letter-spacing="1.6">PIED PIPER // LPGZ</text>
+    <text x="76" y="59" fill="#93B4CC" font-family="'Saira', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="16" font-weight="500" letter-spacing="0.4">Neural-First Lossless Compression · Drop-In libzstd Replacement · Formally Verified in Lean 4</text>
+  </g>
+
+  <!-- 4 Hero KPI Cards -->
+  <!-- Card 1: Ratio -->
+  <g transform="translate(46, 184)">
+    <rect width="264" height="102" rx="10" fill="#081826" fill-opacity="0.92" stroke="#00FF8F" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="0" y="0" width="264" height="3" rx="1.5" fill="#00FF8F"/>
+    <text x="18" y="26" fill="#00FF8F" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1">UNSEEN 8-FILE RATIO</text>
+    <text x="18" y="64" fill="#F1F8FE" font-family="'Tomorrow', -apple-system, sans-serif" font-size="31" font-weight="800">35.87%</text>
+    <text x="18" y="86" fill="#93B4CC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">beats zstd (36.82%) · 6/8 files</text>
+  </g>
+
+  <!-- Card 2: GPU Speed -->
+  <g transform="translate(328, 184)">
+    <rect width="264" height="102" rx="10" fill="#081826" fill-opacity="0.92" stroke="#FE8F01" stroke-opacity="0.5" stroke-width="1.2"/>
+    <rect x="0" y="0" width="264" height="3" rx="1.5" fill="#FE8F01"/>
+    <text x="18" y="26" fill="#FE8F01" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1">APPLE M6 METAL SRAM</text>
+    <text x="18" y="64" fill="#F1F8FE" font-family="'Tomorrow', -apple-system, sans-serif" font-size="31" font-weight="800">549 MB/s</text>
+    <text x="18" y="86" fill="#93B4CC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">483 MB/s decode · Metal/CUDA/ROCm</text>
+  </g>
+
+  <!-- Card 3: Binary Footprint -->
+  <g transform="translate(610, 184)">
+    <rect width="264" height="102" rx="10" fill="#081826" fill-opacity="0.92" stroke="#73E9D8" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="0" y="0" width="264" height="3" rx="1.5" fill="#73E9D8"/>
+    <text x="18" y="26" fill="#73E9D8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1">COMPACT SHARED LIB</text>
+    <text x="18" y="64" fill="#F1F8FE" font-family="'Tomorrow', -apple-system, sans-serif" font-size="31" font-weight="800">524 KB</text>
+    <text x="18" y="86" fill="#93B4CC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">34% smaller than libzstd (796 KB)</text>
+  </g>
+
+  <!-- Card 4: Lean 4 Proofs -->
+  <g transform="translate(892, 184)">
+    <rect width="262" height="102" rx="10" fill="#081826" fill-opacity="0.92" stroke="#46AFEA" stroke-opacity="0.5" stroke-width="1.2"/>
+    <rect x="0" y="0" width="262" height="3" rx="1.5" fill="#46AFEA"/>
+    <text x="18" y="26" fill="#86CAF3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1">LEAN 4 COMPLETENESS</text>
+    <text x="18" y="64" fill="#F1F8FE" font-family="'Tomorrow', -apple-system, sans-serif" font-size="31" font-weight="800">0 sorry</text>
+    <text x="18" y="86" fill="#93B4CC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">22 theorems · 100% SHA-256 exact</text>
+  </g>
+</svg>
