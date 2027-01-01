@@ -1,5 +1,5 @@
 CC      = clang
-CFLAGS  ?= -O3 -mcpu=native -ffast-math
+CFLAGS  ?= -O2 -mcpu=native -ffast-math
 LDFLAGS ?= -lm -lpthread
 LAKE    ?= /opt/homebrew/bin/lake
 PYTHON  ?= python3
