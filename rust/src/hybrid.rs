@@ -32,8 +32,7 @@ pub const LPZF_VERSION_HYBRID: u8 = 2;
 
 const MIN_MATCH: usize = 4;
 const HASH_BITS_FAST: usize = 18; // up to 256K entries (1 MiB)
-const HASH_BITS_DEEP: usize = 19; // 512K entries (2 MiB)
-const HASH_SIZE_DEEP: usize = 1 << HASH_BITS_DEEP;
+const HASH_BITS_DEEP: usize = 19; // up to 512K entries (2 MiB, scaled to input size)
 const EMPTY_POS: u32 = u32::MAX;
 
 const CHUNK_KIND_RAW: u8 = 0;
@@ -463,6 +462,7 @@ fn find_best_chain(
     prev: &[u32],
     rep: &[usize; 3],
     max_depth: usize,
+    hash_bits: usize,
 ) -> (usize, usize, i32) {
     let v4 = read_u32_le(src, pos);
     let mut best_len = 0usize;
@@ -482,7 +482,7 @@ fn find_best_chain(
         }
     }
 
-    let h = hash4(v4, HASH_BITS_DEEP);
+    let h = hash4(v4, hash_bits);
     let mut cand = head[h];
     let mut depth = 0usize;
     let min_cand = pos.saturating_sub(HYBRID_WINDOW_SIZE);
@@ -523,7 +523,11 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         return sb.finish(src);
     }
 
-    let mut head = vec![EMPTY_POS; HASH_SIZE_DEEP];
+    // Size hash table proportionally to input length so small files (< 256 KiB)
+    // stay L1/L2-resident instead of zeroing a full 2 MiB table per file.
+    let hash_bits = ((len.next_power_of_two().trailing_zeros() as usize) + 1)
+        .clamp(10, HASH_BITS_DEEP);
+    let mut head = vec![EMPTY_POS; 1usize << hash_bits];
     let mut prev = vec![EMPTY_POS; len];
 
     let limit = len - 8;
@@ -531,8 +535,8 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
     let mut pos = 0usize;
 
     #[inline(always)]
-    fn insert(src: &[u8], p: usize, head: &mut [u32], prev: &mut [u32]) {
-        let h = hash4(read_u32_le(src, p), HASH_BITS_DEEP);
+    fn insert(src: &[u8], p: usize, head: &mut [u32], prev: &mut [u32], hash_bits: usize) {
+        let h = hash4(read_u32_le(src, p), hash_bits);
         prev[p] = head[h];
         head[h] = p as u32;
     }
@@ -541,9 +545,9 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         let miss = pos - anchor;
         let depth = if miss > 1024 { 2 } else { max_depth };
         let (mut ml, mut off, mut score) =
-            find_best_chain(src, pos, &head, &prev, &sb.rep, depth);
+            find_best_chain(src, pos, &head, &prev, &sb.rep, depth, hash_bits);
         if miss <= 1024 {
-            insert(src, pos, &mut head, &mut prev);
+            insert(src, pos, &mut head, &mut prev, hash_bits);
         }
 
         if ml < MIN_MATCH {
@@ -561,9 +565,9 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         // Lazy evaluation: check pos + 1 (and optionally pos + 2)
         if ml < 64 && pos + 1 <= limit {
             let (ml1, off1, score1) =
-                find_best_chain(src, pos + 1, &head, &prev, &sb.rep, max_depth / 2 + 1);
+                find_best_chain(src, pos + 1, &head, &prev, &sb.rep, max_depth / 2 + 1, hash_bits);
             if score1 > score + 6 {
-                insert(src, pos + 1, &mut head, &mut prev);
+                insert(src, pos + 1, &mut head, &mut prev, hash_bits);
                 match_pos = pos + 1;
                 ml = ml1;
                 off = off1;
@@ -571,9 +575,9 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
 
                 if lazy2 && ml < 64 && pos + 2 <= limit {
                     let (ml2, off2, score2) =
-                        find_best_chain(src, pos + 2, &head, &prev, &sb.rep, max_depth / 2 + 1);
+                        find_best_chain(src, pos + 2, &head, &prev, &sb.rep, max_depth / 2 + 1, hash_bits);
                     if score2 > score + 6 {
-                        insert(src, pos + 2, &mut head, &mut prev);
+                        insert(src, pos + 2, &mut head, &mut prev, hash_bits);
                         match_pos = pos + 2;
                         ml = ml2;
                         off = off2;
@@ -591,7 +595,7 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
         let max_ins = if ml > 64 { 32 } else { ml };
         let mut inserted = 0usize;
         while p < insert_end && inserted < max_ins {
-            insert(src, p, &mut head, &mut prev);
+            insert(src, p, &mut head, &mut prev, hash_bits);
             p += 1;
             inserted += 1;
         }

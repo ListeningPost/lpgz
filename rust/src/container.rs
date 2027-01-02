@@ -257,32 +257,87 @@ pub fn compress_path(
 
     let container_ver: u8 = if opts.hybrid { 2 } else { 1 };
 
-    for item in &items {
-        let slice = item.data.as_slice();
-        let len = slice.len();
-        total_in += len as u64;
-        crcs.push(crc32(slice));
-        if container_ver == 2 {
-            if len == 0 {
-                item_frames.push(Vec::new());
-                paylens.push(0);
+    let total_t = if opts.threads == 0 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    } else {
+        opts.threads
+    }
+    .max(1);
+
+    if container_ver == 2 && n_items >= 2 && total_t >= 2 {
+        // Compress multi-file directory items in parallel across CPU cores so folders
+        // of small source files saturate all cores instead of running serially.
+        let n_workers = total_t.min(n_items);
+        let per_item_threads = (total_t / n_workers).max(1);
+        let inner_opts = CompressOptions {
+            threads: per_item_threads,
+            ..*opts
+        };
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<io::Result<(u32, Vec<u8>)>>>> =
+            (0..n_items).map(|_| std::sync::Mutex::new(None)).collect();
+
+        std::thread::scope(|s| {
+            for _ in 0..n_workers {
+                let items_ref = &items;
+                let next_ref = &next_idx;
+                let slots_ref = &slots;
+                s.spawn(move || loop {
+                    let i = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= items_ref.len() {
+                        break;
+                    }
+                    let slice = items_ref[i].data.as_slice();
+                    let c = crc32(slice);
+                    let res = if slice.is_empty() {
+                        Ok((c, Vec::new()))
+                    } else {
+                        compress_frame(model, slice, &inner_opts)
+                            .map(|f| (c, f))
+                            .map_err(|e| io::Error::new(ErrorKind::Other, e))
+                    };
+                    *slots_ref[i].lock().unwrap() = Some(res);
+                });
+            }
+        });
+
+        for (i, slot) in slots.into_iter().enumerate() {
+            total_in += items[i].data.len() as u64;
+            let (c, frame) = slot.into_inner().unwrap().unwrap()?;
+            crcs.push(c);
+            paylens.push(frame.len() as u64);
+            item_frames.push(frame);
+        }
+    } else {
+        for item in &items {
+            let slice = item.data.as_slice();
+            let len = slice.len();
+            total_in += len as u64;
+            crcs.push(crc32(slice));
+            if container_ver == 2 {
+                if len == 0 {
+                    item_frames.push(Vec::new());
+                    paylens.push(0);
+                } else {
+                    let frame = compress_frame(model, slice, opts)
+                        .map_err(|e| io::Error::new(ErrorKind::Other, e))?;
+                    paylens.push(frame.len() as u64);
+                    item_frames.push(frame);
+                }
+            } else if len == 0 {
+                item_blocks.push(Vec::new());
+                paylens.push(4);
             } else {
-                let frame = compress_frame(model, slice, opts)
-                    .map_err(|e| io::Error::new(ErrorKind::Other, e))?;
-                paylens.push(frame.len() as u64);
-                item_frames.push(frame);
+                let (blocks, _bs, _t) = compress_blocks_parallel(model, slice, opts, None);
+                let mut plen = 4usize + blocks.len() * 8;
+                for b in &blocks {
+                    plen += b.len();
+                }
+                item_blocks.push(blocks);
+                paylens.push(plen as u64);
             }
-        } else if len == 0 {
-            item_blocks.push(Vec::new());
-            paylens.push(4);
-        } else {
-            let (blocks, _bs, _t) = compress_blocks_parallel(model, slice, opts, None);
-            let mut plen = 4usize + blocks.len() * 8;
-            for b in &blocks {
-                plen += b.len();
-            }
-            item_blocks.push(blocks);
-            paylens.push(plen as u64);
         }
     }
 
