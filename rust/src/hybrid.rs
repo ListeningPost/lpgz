@@ -538,12 +538,21 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
     }
 
     while pos <= limit {
+        let miss = pos - anchor;
+        let depth = if miss > 256 { 2 } else { max_depth };
         let (mut ml, mut off, mut score) =
-            find_best_chain(src, pos, &head, &prev, &sb.rep, max_depth);
-        insert(src, pos, &mut head, &mut prev);
+            find_best_chain(src, pos, &head, &prev, &sb.rep, depth);
+        if miss <= 256 {
+            insert(src, pos, &mut head, &mut prev);
+        }
 
         if ml < MIN_MATCH {
-            pos += 1;
+            let step = if miss > 256 {
+                1 + ((miss - 256) >> 7)
+            } else {
+                1
+            };
+            pos += step;
             continue;
         }
 
@@ -596,25 +605,50 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
 
 /* ============================== Entropy Probe ============================== */
 
-/// Fast Shannon entropy estimate on up to 4 KiB to immediately raw-store random/encrypted data.
-fn looks_incompressible(src: &[u8]) -> bool {
+/// Fast strided Shannon entropy estimate (4 x 4 KiB slices = 16 KiB) with
+/// Miller-Madow finite-sample bias correction.
+/// Avoids header skew (e.g. `%PDF-1.x`, ZIP/PNG headers) and finite-sample
+/// downward bias on already-compressed streams (Flate, JPEG, MP4, encrypted).
+fn sample_entropy(src: &[u8]) -> f64 {
     if src.len() < 4096 {
-        return false;
+        return 0.0;
     }
-    let sample = &src[..4096];
     let mut counts = [0u32; 256];
-    for &b in sample {
-        counts[b as usize] += 1;
+    let n: usize;
+    if src.len() <= 16384 {
+        for &b in src {
+            counts[b as usize] += 1;
+        }
+        n = src.len();
+    } else {
+        // 4 evenly spaced 4 KiB slices across the chunk
+        let slice_len = 4096usize;
+        let max_start = src.len() - slice_len;
+        for i in 0..4 {
+            let start = (max_start * i) / 3;
+            for &b in &src[start..start + slice_len] {
+                counts[b as usize] += 1;
+            }
+        }
+        n = slice_len * 4;
     }
-    let inv = 1.0f64 / 4096.0;
+
+    let nf = n as f64;
+    let inv = 1.0f64 / nf;
     let mut h = 0.0f64;
+    let mut nonzero = 0u32;
     for &c in &counts {
         if c > 0 {
+            nonzero += 1;
             let p = (c as f64) * inv;
             h -= p * p.log2();
         }
     }
-    h > 7.90
+    // Miller-Madow finite-sample bias correction: +(K_obs - 1) / (2 * N * ln 2)
+    if nonzero > 1 {
+        h += ((nonzero - 1) as f64) / (2.0 * nf * std::f64::consts::LN_2);
+    }
+    h
 }
 
 /* ============================== Neural Sub-Stream Codec ============================== */
@@ -786,8 +820,23 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
         return raw;
     }
 
+    // Pre-LZ entropy probe: avoid allocating/thrashing 22 MiB hash chains on
+    // already-compressed or encrypted payloads (Flate PDFs, PNG, JPEG, MP4, ZIP).
+    let ent = sample_entropy(chunk);
+    if ent > 7.93 && opts.level <= 9 {
+        // Quick low-overhead check for rare duplicated compressed blobs
+        let fast = parse_lz_fast(chunk);
+        let fast_matched = chunk.len().saturating_sub(fast.literals.len());
+        if fast_matched * 100 < chunk.len() * 5 {
+            let mut raw = Vec::with_capacity(chunk.len() + 1);
+            raw.push(CHUNK_KIND_RAW);
+            raw.extend_from_slice(chunk);
+            return raw;
+        }
+    }
+
     // Run level-adaptive 5 MiB copy/match cache parser
-    let parsed = if opts.level <= 3 {
+    let parsed = if opts.level <= 3 || ent > 7.88 {
         parse_lz_fast(chunk)
     } else if opts.level <= 9 {
         parse_lz_chain(chunk, 12, false)
@@ -799,7 +848,7 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
 
     // Fast path for sparse-match chunks (e.g. raw pixels or random data)
     if matched_bytes * 100 < chunk.len() * 12 {
-        if matched_bytes * 100 < chunk.len() * 5 && looks_incompressible(chunk) {
+        if matched_bytes * 100 < chunk.len() * 5 && ent > 7.90 {
             let mut raw = Vec::with_capacity(chunk.len() + 1);
             raw.push(CHUNK_KIND_RAW);
             raw.extend_from_slice(chunk);
