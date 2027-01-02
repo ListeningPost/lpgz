@@ -12,7 +12,10 @@ pub const MODEL_ID_V1: u32 = 1;
 /// Embedded default pretrained NSLM0001 backbone weights (90,436 bytes).
 pub const DEFAULT_MODEL_BYTES: &[u8] = include_bytes!("../../models/neon_slm.bin");
 
-static DEFAULT_MODEL: OnceLock<Model> = OnceLock::new();
+static DEFAULT_MODEL: Model = Model {
+    model_id: MODEL_ID_V1,
+    weights: OnceLock::new(),
+};
 
 /// Pluggable pretrained neural backbone interface for block cold-start warm-up.
 ///
@@ -47,8 +50,7 @@ pub(crate) struct AlignedF32<const N: usize>(pub [f32; N]);
 
 /// Pre-fused NeonBackbone model weights used during block cold-start warm-up.
 #[repr(C, align(64))]
-pub struct Model {
-    pub(crate) model_id: u32,
+pub(crate) struct ModelWeights {
     pub(crate) fe1: Box<AlignedF32<{ 256 * 32 }>>,
     pub(crate) fe2: Box<AlignedF32<{ 256 * 32 }>>,
     pub(crate) fe3: Box<AlignedF32<{ 256 * 32 }>>,
@@ -59,6 +61,12 @@ pub struct Model {
     pub(crate) hi_emb: AlignedF32<{ 16 * 32 }>,
     pub(crate) lo_wt: AlignedF32<{ 32 * 16 }>,
     pub(crate) lo_b: AlignedF32<16>,
+}
+
+/// Pretrained NeonBackbone model handle (embedded weights are fused lazily on first neural use).
+pub struct Model {
+    pub(crate) model_id: u32,
+    weights: OnceLock<ModelWeights>,
 }
 
 fn rd_u32_le(buf: &[u8], off: usize) -> Result<u32, String> {
@@ -108,9 +116,18 @@ fn fuse_emb(emb: &[f32], fc1_w: &[f32], bias: Option<&[f32]>) -> Box<AlignedF32<
 
 impl Model {
     /// Returns a reference to the lazily-initialized embedded NSLM0001 model.
+    ///
+    /// Weight parsing and embedding fusion are deferred until the first neural
+    /// block actually runs, keeping non-neural fast paths at zero startup cost.
+    #[inline]
     pub fn default_embedded() -> &'static Model {
-        DEFAULT_MODEL.get_or_init(|| {
-            Model::from_bytes(DEFAULT_MODEL_BYTES)
+        &DEFAULT_MODEL
+    }
+
+    #[inline]
+    pub(crate) fn weights(&self) -> &ModelWeights {
+        self.weights.get_or_init(|| {
+            Self::parse_weights_v1(DEFAULT_MODEL_BYTES)
                 .expect("embedded models/neon_slm.bin must be a valid NSLM0001 model")
         })
     }
@@ -124,7 +141,15 @@ impl Model {
             return Err("model buffer too small (< 8 bytes)".to_string());
         }
         match &buf[..8] {
-            b"NSLM0001" => Self::from_bytes_v1(buf),
+            b"NSLM0001" => {
+                let w = Self::parse_weights_v1(buf)?;
+                let cell = OnceLock::new();
+                let _ = cell.set(w);
+                Ok(Model {
+                    model_id: MODEL_ID_V1,
+                    weights: cell,
+                })
+            }
             magic => {
                 let magic_str = String::from_utf8_lossy(magic);
                 Err(format!(
@@ -135,7 +160,7 @@ impl Model {
         }
     }
 
-    fn from_bytes_v1(buf: &[u8]) -> Result<Self, String> {
+    fn parse_weights_v1(buf: &[u8]) -> Result<ModelWeights, String> {
         if buf.len() < 20 {
             return Err("NSLM0001 model header truncated".to_string());
         }
@@ -200,8 +225,7 @@ impl Model {
         }
         hi_emb.0.copy_from_slice(&slots[9]);
 
-        Ok(Model {
-            model_id: MODEL_ID_V1,
+        Ok(ModelWeights {
             fe1,
             fe2,
             fe3,

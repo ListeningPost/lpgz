@@ -134,12 +134,13 @@ pub(crate) unsafe fn backbone_forward_hi(
     h_out: &mut [f32; 32],
     lg_hi: &mut [f32; 16],
 ) {
+    let w = m.weights();
     let delta = p1.wrapping_sub(p2) & 255;
-    let a = m.fe1.0.as_ptr().add(p1 * 32);
-    let b = m.fe2.0.as_ptr().add(p2 * 32);
-    let c = m.fe3.0.as_ptr().add(p3 * 32);
-    let d = m.fe4.0.as_ptr().add(p4 * 32);
-    let e = m.fed.0.as_ptr().add(delta * 32);
+    let a = w.fe1.0.as_ptr().add(p1 * 32);
+    let b = w.fe2.0.as_ptr().add(p2 * 32);
+    let c = w.fe3.0.as_ptr().add(p3 * 32);
+    let d = w.fe4.0.as_ptr().add(p4 * 32);
+    let e = w.fed.0.as_ptr().add(delta * 32);
     let hp = h_out.as_mut_ptr();
 
     for k in 0..8 {
@@ -153,7 +154,7 @@ pub(crate) unsafe fn backbone_forward_hi(
         );
         vst1q_f32(hp.add(off), vsiluq_f32_fast(s));
     }
-    matvec_32x16(h_out, &m.hi_wt.0, &m.hi_b.0, lg_hi);
+    matvec_32x16(h_out, &w.hi_wt.0, &w.hi_b.0, lg_hi);
 }
 
 #[inline]
@@ -163,7 +164,8 @@ pub(crate) unsafe fn backbone_forward_lo(
     hi: usize,
     lg_lo: &mut [f32; 16],
 ) {
-    let he = m.hi_emb.0.as_ptr().add(hi * 32);
+    let w = m.weights();
+    let he = w.hi_emb.0.as_ptr().add(hi * 32);
     let hp = h_in.as_ptr();
     let mut g = [0.0f32; 32];
     let gp = g.as_mut_ptr();
@@ -173,7 +175,7 @@ pub(crate) unsafe fn backbone_forward_lo(
         let s = vaddq_f32(vld1q_f32(hp.add(off)), vld1q_f32(he.add(off)));
         vst1q_f32(gp.add(off), vsiluq_f32_fast(s));
     }
-    matvec_32x16(&g, &m.lo_wt.0, &m.lo_b.0, lg_lo);
+    matvec_32x16(&g, &w.lo_wt.0, &w.lo_b.0, lg_lo);
 }
 
 #[inline]

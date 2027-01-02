@@ -122,17 +122,18 @@ pub(crate) fn backbone_forward_hi(
     h_out: &mut [f32; 32],
     lg_hi: &mut [f32; 16],
 ) {
+    let w = m.weights();
     let delta = p1.wrapping_sub(p2) & 255;
-    let a = &m.fe1.0[p1 * 32..(p1 + 1) * 32];
-    let b = &m.fe2.0[p2 * 32..(p2 + 1) * 32];
-    let c = &m.fe3.0[p3 * 32..(p3 + 1) * 32];
-    let d = &m.fe4.0[p4 * 32..(p4 + 1) * 32];
-    let e = &m.fed.0[delta * 32..(delta + 1) * 32];
+    let a = &w.fe1.0[p1 * 32..(p1 + 1) * 32];
+    let b = &w.fe2.0[p2 * 32..(p2 + 1) * 32];
+    let c = &w.fe3.0[p3 * 32..(p3 + 1) * 32];
+    let d = &w.fe4.0[p4 * 32..(p4 + 1) * 32];
+    let e = &w.fed.0[delta * 32..(delta + 1) * 32];
     for i in 0..32 {
         let s = (a[i] + b[i]) + (c[i] + (d[i] + e[i]));
         h_out[i] = fast_silu_f32(s);
     }
-    matvec_32x16(h_out, &m.hi_wt.0, &m.hi_b.0, lg_hi);
+    matvec_32x16(h_out, &w.hi_wt.0, &w.hi_b.0, lg_hi);
 }
 
 #[inline]
@@ -142,12 +143,13 @@ pub(crate) fn backbone_forward_lo(
     hi: usize,
     lg_lo: &mut [f32; 16],
 ) {
-    let he = &m.hi_emb.0[hi * 32..(hi + 1) * 32];
+    let w = m.weights();
+    let he = &w.hi_emb.0[hi * 32..(hi + 1) * 32];
     let mut g = [0.0f32; 32];
     for i in 0..32 {
         g[i] = fast_silu_f32(h_in[i] + he[i]);
     }
-    matvec_32x16(&g, &m.lo_wt.0, &m.lo_b.0, lg_lo);
+    matvec_32x16(&g, &w.lo_wt.0, &w.lo_b.0, lg_lo);
 }
 
 #[inline]

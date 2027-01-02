@@ -38,9 +38,11 @@ const EMPTY_POS: u32 = u32::MAX;
 const CHUNK_KIND_RAW: u8 = 0;
 const CHUNK_KIND_NEURAL: u8 = 1;
 const CHUNK_KIND_HYBRID: u8 = 2;
+const CHUNK_KIND_TRANSPOSE_RANS: u8 = 3;
 
 const SUBSTREAM_RAW: u8 = 0;
 const SUBSTREAM_NEURAL: u8 = 1;
+const SUBSTREAM_RANS4: u8 = 2;
 
 /* ============================== Fast Unaligned Helpers ============================== */
 
@@ -879,6 +881,25 @@ fn encode_substream(
     opts: &CompressOptions,
     out: &mut Vec<u8>,
 ) {
+    if data.len() < 32 {
+        out.push(SUBSTREAM_RAW);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        return;
+    }
+    if opts.level <= 3 {
+        let comp = crate::transpose_rans::encode_plane(data, opts.threads);
+        if comp.len() < data.len() {
+            out.push(SUBSTREAM_RANS4);
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&comp);
+        } else {
+            out.push(SUBSTREAM_RAW);
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        return;
+    }
     if data.len() < 64 {
         out.push(SUBSTREAM_RAW);
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -919,6 +940,24 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
     let kind = detect_file_kind(chunk);
     let ent = sample_entropy(chunk);
 
+    // Fast path for float32/bf16 tensor weights & structured binary tables:
+    // skip LZ77 + neural completely when byte-plane transpose reveals strong lane structure.
+    let stride_probe = if kind == FileKind::GenericBinary && chunk.len() >= 4096 {
+        let p = crate::transpose_rans::probe_stride(chunk);
+        if let Some(stride) = p.detect_float_stride() {
+            let body = crate::transpose_rans::encode_transpose_rans(chunk, stride, opts.threads);
+            if body.len() + 1 < chunk.len() + 1 {
+                let mut out = Vec::with_capacity(body.len() + 1);
+                out.push(CHUNK_KIND_TRANSPOSE_RANS);
+                out.extend_from_slice(&body);
+                return out;
+            }
+        }
+        Some(p)
+    } else {
+        None
+    };
+
     let (raw_ent_thresh, fast_lz_thresh, chain_depth_cap) = match kind {
         // Already compressed (PNG, JPEG, ZIP, GZ, ZSTD, MP4, WebM, WOFF2, etc.):
         // fast-store high-entropy payloads immediately instead of burning CPU.
@@ -956,9 +995,27 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
 
     let matched_bytes = chunk.len().saturating_sub(parsed.literals.len());
 
-    // Fast path for sparse-match chunks (e.g. raw pixels or random data)
+    // Fast path for sparse-match chunks (e.g. raw pixels, binary weights, or random data)
     if matched_bytes * 100 < chunk.len() * 12 {
         if matched_bytes * 100 < chunk.len() * 5 && ent > raw_ent_thresh {
+            let mut raw = Vec::with_capacity(chunk.len() + 1);
+            raw.push(CHUNK_KIND_RAW);
+            raw.extend_from_slice(chunk);
+            return raw;
+        }
+        if kind != FileKind::TextOrSource && chunk.len() >= 1024 {
+            let probe = stride_probe.unwrap_or_else(|| crate::transpose_rans::probe_stride(chunk));
+            let (best_stride, best_h) = probe.best_stride();
+            if best_h < 7.88 {
+                let body =
+                    crate::transpose_rans::encode_transpose_rans(chunk, best_stride, opts.threads);
+                if body.len() + 1 < chunk.len() + 1 {
+                    let mut out = Vec::with_capacity(body.len() + 1);
+                    out.push(CHUNK_KIND_TRANSPOSE_RANS);
+                    out.extend_from_slice(&body);
+                    return out;
+                }
+            }
             let mut raw = Vec::with_capacity(chunk.len() + 1);
             raw.push(CHUNK_KIND_RAW);
             raw.extend_from_slice(chunk);
@@ -1049,6 +1106,9 @@ fn decompress_chunk(
             Ok(payload[1..].to_vec())
         }
         CHUNK_KIND_NEURAL => decode_neural_blocks(model, &payload[1..], orig_len, tier, threads),
+        CHUNK_KIND_TRANSPOSE_RANS => {
+            crate::transpose_rans::decode_transpose_rans(&payload[1..], orig_len, threads)
+        }
         CHUNK_KIND_HYBRID => {
             if payload.len() < 21 {
                 return Err("hybrid chunk header truncated".to_string());
@@ -1094,6 +1154,14 @@ fn decompress_chunk(
                         Ok(slice.to_vec())
                     }
                     SUBSTREAM_NEURAL => decode_neural_blocks(model, slice, o_len, tier, nt),
+                    SUBSTREAM_RANS4 => {
+                        let mut cur = 0usize;
+                        let dec = crate::transpose_rans::decode_plane(slice, &mut cur, o_len, nt)?;
+                        if cur != slice.len() {
+                            return Err("hybrid rans4 sub-stream trailing bytes".to_string());
+                        }
+                        Ok(dec)
+                    }
                     other => Err(format!("unknown hybrid sub-stream mode: {other}")),
                 }
             };
@@ -1401,7 +1469,10 @@ pub fn decompress_hybrid_frame(model: &Model, src: &[u8]) -> Result<Vec<u8>, Str
     let chunk_threads = total_threads.min(n_chunks);
     let inner_threads = (total_threads / chunk_threads).max(1);
 
-    let out: Vec<u8> = if chunk_threads <= 1 {
+    let out: Vec<u8> = if n_chunks == 1 {
+        let (rel_off, clen, cout) = specs[0];
+        decompress_chunk(model, &src[rel_off..rel_off + clen], cout, tier, inner_threads)?
+    } else if chunk_threads <= 1 {
         let mut assembled = Vec::with_capacity(orig_size);
         for &(rel_off, clen, cout) in &specs {
             let chunk =

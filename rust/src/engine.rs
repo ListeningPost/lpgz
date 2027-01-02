@@ -801,28 +801,10 @@ fn flush_rans_superchunk(ctx: &mut WorkerContext, sc_len: usize, out: &mut Vec<u
 /* ============================== Fast 3-Layer Block Codec ============================== */
 
 fn compress_block_fast(bb: &Model, ctx: &mut WorkerContext, data: &[u8], out: &mut Vec<u8>) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
-        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
-        unsafe { compress_block_fast_avx2(kern, bb, ctx, data, out) };
-        return;
-    }
     compress_block_fast_impl(simd::DefaultKernel, bb, ctx, data, out);
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn compress_block_fast_avx2(
-    kern: simd::x86::Avx2Kernel,
-    bb: &Model,
-    ctx: &mut WorkerContext,
-    data: &[u8],
-    out: &mut Vec<u8>,
-) {
-    compress_block_fast_impl(kern, bb, ctx, data, out);
-}
-
-#[inline(always)]
+#[inline(never)]
 fn compress_block_fast_impl<K: simd::SimdKernel>(
     kern: K,
     bb: &Model,
@@ -1388,28 +1370,10 @@ fn decompress_block_fast(
     out_len: usize,
     out: &mut [u8],
 ) -> Result<(), String> {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
-        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
-        return unsafe { decompress_block_fast_avx2(kern, bb, ctx, pay, out_len, out) };
-    }
     decompress_block_fast_impl(simd::DefaultKernel, bb, ctx, pay, out_len, out)
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn decompress_block_fast_avx2(
-    kern: simd::x86::Avx2Kernel,
-    bb: &Model,
-    ctx: &mut WorkerContext,
-    pay: &[u8],
-    out_len: usize,
-    out: &mut [u8],
-) -> Result<(), String> {
-    decompress_block_fast_impl(kern, bb, ctx, pay, out_len, out)
-}
-
-#[inline(always)]
+#[inline(never)]
 fn decompress_block_fast_impl<K: simd::SimdKernel>(
     kern: K,
     bb: &Model,
@@ -2010,30 +1974,10 @@ fn compress_block_5layer(
     skip_thresh: u32,
     bb_warmup: usize,
 ) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
-        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
-        unsafe { compress_block_5layer_avx2(kern, bb, ctx, data, out, skip_thresh, bb_warmup) };
-        return;
-    }
     compress_block_5layer_impl(simd::DefaultKernel, bb, ctx, data, out, skip_thresh, bb_warmup);
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn compress_block_5layer_avx2(
-    kern: simd::x86::Avx2Kernel,
-    bb: &Model,
-    ctx: &mut WorkerContext,
-    data: &[u8],
-    out: &mut Vec<u8>,
-    skip_thresh: u32,
-    bb_warmup: usize,
-) {
-    compress_block_5layer_impl(kern, bb, ctx, data, out, skip_thresh, bb_warmup);
-}
-
-#[inline(always)]
+#[inline(never)]
 fn compress_block_5layer_impl<K: simd::SimdKernel>(
     kern: K,
     bb: &Model,
@@ -2664,13 +2608,6 @@ fn decompress_block_5layer(
     skip_thresh: u32,
     bb_warmup: usize,
 ) -> Result<(), String> {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(kern) = simd::x86::Avx2Kernel::try_new() {
-        // SAFETY: `Avx2Kernel::try_new()` verified AVX2 availability on this CPU.
-        return unsafe {
-            decompress_block_5layer_avx2(kern, bb, ctx, pay, out_len, out, skip_thresh, bb_warmup)
-        };
-    }
     decompress_block_5layer_impl(
         simd::DefaultKernel,
         bb,
@@ -2683,31 +2620,7 @@ fn decompress_block_5layer(
     )
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn decompress_block_5layer_avx2(
-    kern: simd::x86::Avx2Kernel,
-    bb: &Model,
-    ctx: &mut WorkerContext,
-    pay: &[u8],
-    out_len: usize,
-    out: &mut [u8],
-    skip_thresh: u32,
-    bb_warmup: usize,
-) -> Result<(), String> {
-    decompress_block_5layer_impl(
-        kern,
-        bb,
-        ctx,
-        pay,
-        out_len,
-        out,
-        skip_thresh,
-        bb_warmup,
-    )
-}
-
-#[inline(always)]
+#[inline(never)]
 fn decompress_block_5layer_impl<K: simd::SimdKernel>(
     kern: K,
     bb: &Model,

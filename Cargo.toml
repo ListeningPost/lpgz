@@ -26,8 +26,8 @@ rocm = []
 [dependencies]
 
 [profile.release]
-opt-level = 2
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 panic = "abort"
-strip = "symbols"
+strip = true

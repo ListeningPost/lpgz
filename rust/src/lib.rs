@@ -7,6 +7,7 @@ pub mod gpu;
 pub mod hybrid;
 pub mod model;
 pub mod simd;
+pub mod transpose_rans;
 pub mod zstd_api;
 
 pub use model::{Model, NeuralBackbone};

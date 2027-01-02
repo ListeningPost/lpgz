@@ -75,18 +75,11 @@ pub fn detect_backend(requested: Backend) -> Backend {
             }
         }
         Backend::Auto => {
-            // Avoid eager Metal/XPC initialization on macOS startup (~50ms penalty on CLI calls).
-            // Metal is lazily dlopen'd when Backend::Metal, gpu_device_info(Backend::Metal),
-            // or metal_selftest() is explicitly invoked.
-            if cfg!(target_os = "macos") {
-                Backend::CpuOnly
-            } else if cuda::is_available() {
-                Backend::Cuda
-            } else if rocm::is_available() {
-                Backend::Rocm
-            } else {
-                Backend::CpuOnly
-            }
+            // Avoid eager GPU driver initialization (Metal/CUDA/ROCm dlopen + runtime init,
+            // ~50-170 ms penalty on CLI calls). GPU backends are lazily dlopen'd when
+            // explicitly requested via Backend::Metal / Backend::Cuda / Backend::Rocm
+            // or gpu_device_info(explicit_backend).
+            Backend::CpuOnly
         }
     }
 }

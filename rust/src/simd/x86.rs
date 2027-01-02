@@ -125,12 +125,13 @@ unsafe fn avx2_backbone_forward_hi(
     h_out: &mut [f32; 32],
     lg_hi: &mut [f32; 16],
 ) {
+    let w = m.weights();
     let delta = p1.wrapping_sub(p2) & 255;
-    let a = m.fe1.0.as_ptr().add(p1 * 32);
-    let b = m.fe2.0.as_ptr().add(p2 * 32);
-    let c = m.fe3.0.as_ptr().add(p3 * 32);
-    let d = m.fe4.0.as_ptr().add(p4 * 32);
-    let e = m.fed.0.as_ptr().add(delta * 32);
+    let a = w.fe1.0.as_ptr().add(p1 * 32);
+    let b = w.fe2.0.as_ptr().add(p2 * 32);
+    let c = w.fe3.0.as_ptr().add(p3 * 32);
+    let d = w.fe4.0.as_ptr().add(p4 * 32);
+    let e = w.fed.0.as_ptr().add(delta * 32);
     let hp = h_out.as_mut_ptr();
     for k in 0..4 {
         let off = k * 8;
@@ -143,7 +144,7 @@ unsafe fn avx2_backbone_forward_hi(
         );
         _mm256_storeu_ps(hp.add(off), avx2_silu_ps(s));
     }
-    avx2_matvec_32x16(h_out, &m.hi_wt.0, &m.hi_b.0, lg_hi);
+    avx2_matvec_32x16(h_out, &w.hi_wt.0, &w.hi_b.0, lg_hi);
 }
 
 #[target_feature(enable = "avx2")]
@@ -153,7 +154,8 @@ unsafe fn avx2_backbone_forward_lo(
     hi: usize,
     lg_lo: &mut [f32; 16],
 ) {
-    let he = m.hi_emb.0.as_ptr().add(hi * 32);
+    let w = m.weights();
+    let he = w.hi_emb.0.as_ptr().add(hi * 32);
     let hp = h_in.as_ptr();
     let mut g = [0.0f32; 32];
     let gp = g.as_mut_ptr();
@@ -162,7 +164,7 @@ unsafe fn avx2_backbone_forward_lo(
         let s = _mm256_add_ps(_mm256_loadu_ps(hp.add(off)), _mm256_loadu_ps(he.add(off)));
         _mm256_storeu_ps(gp.add(off), avx2_silu_ps(s));
     }
-    avx2_matvec_32x16(&g, &m.lo_wt.0, &m.lo_b.0, lg_lo);
+    avx2_matvec_32x16(&g, &w.lo_wt.0, &w.lo_b.0, lg_lo);
 }
 
 #[target_feature(enable = "avx2")]
