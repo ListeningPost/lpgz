@@ -607,6 +607,95 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
     sb.finish(&src[anchor..])
 }
 
+/* ============================== Linux Magic-Byte Filetype Detection ============================== */
+
+/// Coarse content class detected from Linux-standard magic bytes (encoder-only).
+///
+/// Because this only tunes encoder strategy while emitting standard `LPZF v2`
+/// chunks (`RAW`, `NEURAL`, `HYBRID`), decompression remains completely unchanged
+/// and trivial — and detection works identically on files, stdin pipes, and C ABI buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    /// Already compressed media/archives (PNG, JPEG, WebP, GIF, ZIP/DOCX/JAR,
+    /// GZIP, ZSTD, XZ, BZ2, 7Z, LZ4, MP4/MOV, WebM/MKV, OGG, FLAC, WOFF2).
+    AlreadyCompressed,
+    /// PDF document (either Flate-image heavy or compressible text/vector).
+    Pdf,
+    /// Native executables / shared objects (Linux ELF, Mach-O, PE/MZ, WebAssembly).
+    Executable,
+    /// Plaintext, Markdown, source code, JSON, HTML, XML, CSV, shell scripts (UTF-8/ASCII).
+    TextOrSource,
+    /// Generic binary data.
+    GenericBinary,
+}
+
+/// Detect common Linux base filetypes from magic bytes + a tiny ASCII/UTF-8 check.
+pub(crate) fn detect_file_kind(src: &[u8]) -> FileKind {
+    let n = src.len();
+    if n >= 8 {
+        match &src[..4] {
+            // PNG
+            [0x89, b'P', b'N', b'G'] => return FileKind::AlreadyCompressed,
+            // GZIP, ZSTD, XZ, BZIP2, LZ4, ZIP/DOCX/XLSX/JAR/APK, 7Z, GIF, OGG, FLAC, WOFF2, WebM/MKV
+            [0x1F, 0x8B, ..]
+            | [0x28, 0xB5, 0x2F, 0xFD]
+            | [0xFD, b'7', b'z', b'X']
+            | [b'B', b'Z', b'h', ..]
+            | [0x04, 0x22, 0x4D, 0x18]
+            | [b'P', b'K', 0x03, 0x04]
+            | [b'7', b'z', 0xBC, 0xAF]
+            | [b'G', b'I', b'F', b'8']
+            | [b'O', b'g', b'g', b'S']
+            | [b'f', b'L', b'a', b'C']
+            | [b'w', b'O', b'F', b'2']
+            | [0x1A, 0x45, 0xDF, 0xA3] => return FileKind::AlreadyCompressed,
+            // JPEG
+            [0xFF, 0xD8, 0xFF, ..] => return FileKind::AlreadyCompressed,
+            // RIFF....WEBP
+            [b'R', b'I', b'F', b'F'] if n >= 12 && &src[8..12] == b"WEBP" => {
+                return FileKind::AlreadyCompressed;
+            }
+            // PDF
+            [b'%', b'P', b'D', b'F'] => return FileKind::Pdf,
+            // Linux ELF, WebAssembly, Mach-O (32/64/universal)
+            [0x7F, b'E', b'L', b'F']
+            | [0x00, b'a', b's', b'm']
+            | [0xFE, 0xED, 0xFA, 0xCE]
+            | [0xFE, 0xED, 0xFA, 0xCF]
+            | [0xCE, 0xFA, 0xED, 0xFE]
+            | [0xCF, 0xFA, 0xED, 0xFE]
+            | [0xCA, 0xFE, 0xBA, 0xBE] => return FileKind::Executable,
+            _ => {}
+        }
+        // ISO BMFF (MP4 / MOV / HEIC / AVIF): `....ftyp`
+        if &src[4..8] == b"ftyp" {
+            return FileKind::AlreadyCompressed;
+        }
+        // PE / Windows executable (`MZ`)
+        if src[0] == b'M' && src[1] == b'Z' && n >= 64 {
+            return FileKind::Executable;
+        }
+    }
+
+    // Fast plaintext/source heuristic on first 256 bytes (covers .txt, .md, .rs, .c, .ts, .json, .csv, .html, .sh)
+    let probe_len = n.min(256);
+    if probe_len > 0 {
+        let mut printable = 0usize;
+        for &b in &src[..probe_len] {
+            if b == b'\n' || b == b'\r' || b == b'\t' || (0x20..=0x7E).contains(&b) || b >= 0xC2 {
+                printable += 1;
+            } else if b == 0 {
+                return FileKind::GenericBinary;
+            }
+        }
+        if printable * 100 >= probe_len * 92 {
+            return FileKind::TextOrSource;
+        }
+    }
+
+    FileKind::GenericBinary
+}
+
 /* ============================== Entropy Probe ============================== */
 
 /// Fast strided Shannon entropy estimate (4 x 4 KiB slices = 16 KiB) with
@@ -826,10 +915,25 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
         return raw;
     }
 
-    // Pre-LZ entropy probe: avoid allocating/thrashing deep hash chains on
-    // already-compressed or encrypted payloads (Flate PDFs, PNG, JPEG, MP4, ZIP).
+    // Encoder-only magic-byte filetype dispatch (decoder stays 100% unchanged).
+    let kind = detect_file_kind(chunk);
     let ent = sample_entropy(chunk);
-    if ent > 7.90 && opts.level <= 9 {
+
+    let (raw_ent_thresh, fast_lz_thresh, chain_depth_cap) = match kind {
+        // Already compressed (PNG, JPEG, ZIP, GZ, ZSTD, MP4, WebM, WOFF2, etc.):
+        // fast-store high-entropy payloads immediately instead of burning CPU.
+        FileKind::AlreadyCompressed => (7.70, 7.55, 4usize),
+        // PDFs: fast-store Flate-image heavy PDFs, keep full hybrid for text/vector PDFs.
+        FileKind::Pdf => (7.85, 7.75, 12usize),
+        // Linux ELF / Mach-O / PE / WASM: cap deep chain to avoid stalling on .rodata blobs.
+        FileKind::Executable => (7.92, 7.82, 8usize),
+        // Plaintext / Markdown / Source / JSON / HTML / CSV: full hybrid + neural power.
+        FileKind::TextOrSource => (7.96, 7.92, 48usize),
+        // Generic binary: balanced entropy-guarded hybrid.
+        FileKind::GenericBinary => (7.90, 7.80, 48usize),
+    };
+
+    if ent > raw_ent_thresh && opts.level <= 9 {
         // Quick low-overhead check for rare duplicated compressed blobs
         let fast = parse_lz_fast(chunk);
         let fast_matched = chunk.len().saturating_sub(fast.literals.len());
@@ -842,19 +946,19 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
     }
 
     // Run level-adaptive 5 MiB copy/match cache parser
-    let parsed = if opts.level <= 3 || ent > 7.80 {
+    let parsed = if opts.level <= 3 || ent > fast_lz_thresh {
         parse_lz_fast(chunk)
     } else if opts.level <= 9 {
-        parse_lz_chain(chunk, 12, false)
+        parse_lz_chain(chunk, 12usize.min(chain_depth_cap), false)
     } else {
-        parse_lz_chain(chunk, 48, true)
+        parse_lz_chain(chunk, 48usize.min(chain_depth_cap), true)
     };
 
     let matched_bytes = chunk.len().saturating_sub(parsed.literals.len());
 
     // Fast path for sparse-match chunks (e.g. raw pixels or random data)
     if matched_bytes * 100 < chunk.len() * 12 {
-        if matched_bytes * 100 < chunk.len() * 5 && ent > 7.90 {
+        if matched_bytes * 100 < chunk.len() * 5 && ent > raw_ent_thresh {
             let mut raw = Vec::with_capacity(chunk.len() + 1);
             raw.push(CHUNK_KIND_RAW);
             raw.extend_from_slice(chunk);
@@ -1427,5 +1531,19 @@ mod tests {
         assert!(comp.len() < data.len() / 20, "expected >20x ratio on repetitive JSON");
         let dec = decompress_hybrid_frame(model, &comp).unwrap();
         assert_eq!(dec, data);
+    }
+
+    #[test]
+    fn detect_file_kind_linux_magic_bytes() {
+        assert_eq!(detect_file_kind(b"\x89PNG\r\n\x1a\n1234"), FileKind::AlreadyCompressed);
+        assert_eq!(detect_file_kind(b"\x1f\x8b\x08\x00\x00\x00\x00\x00"), FileKind::AlreadyCompressed);
+        assert_eq!(detect_file_kind(b"\x28\xb5\x2f\xfd\x00\x00\x00\x00"), FileKind::AlreadyCompressed);
+        assert_eq!(detect_file_kind(b"PK\x03\x04\x14\x00\x00\x00"), FileKind::AlreadyCompressed);
+        assert_eq!(detect_file_kind(b"\x00\x00\x00\x18ftypmp42"), FileKind::AlreadyCompressed);
+        assert_eq!(detect_file_kind(b"%PDF-1.7\n"), FileKind::Pdf);
+        assert_eq!(detect_file_kind(b"\x7fELF\x02\x01\x01\x00"), FileKind::Executable);
+        assert_eq!(detect_file_kind(b"\x00asm\x01\x00\x00\x00"), FileKind::Executable);
+        assert_eq!(detect_file_kind(b"#!/usr/bin/env bash\necho hello\n"), FileKind::TextOrSource);
+        assert_eq!(detect_file_kind(b"\x00\x01\x02\x03\x04\x05\x06\x07"), FileKind::GenericBinary);
     }
 }
