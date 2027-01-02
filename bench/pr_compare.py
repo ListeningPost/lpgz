@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import random
 import shutil
 import statistics
@@ -27,7 +28,7 @@ REAL_CORPUS_SPEC: list[tuple[str, str, str, int]] = [
     (
         "Rust Source",
         "rust_lib.rs",
-        "https://raw.githubusercontent.com/rust-lang/cargo/master/src/cargo/core/resolver/mod.rs",
+        "https://raw.githubusercontent.com/rust-lang/cargo/f4ff71ccbdaaa1ab8c5f1c317ef29b2d4ce8a96b/src/resolver/mod.rs",
         20_000,
     ),
     (
@@ -120,7 +121,7 @@ def fallback_payload(filename: str, repo_root: Path) -> bytes:
 def prepare_corpus(corpus_dir: Path, repo_root: Path, offline: bool = False) -> list[tuple[str, str, Path, str]]:
     """
     Ensure all 8 real-world filetypes exist in `corpus_dir` (downloading any missing ones
-    with a graceful deterministic fallback if offline or a remote host fails).
+    with a deterministic fallback only when offline mode is explicitly requested).
     """
     corpus_dir.mkdir(parents=True, exist_ok=True)
     files: list[tuple[str, str, Path, str]] = []
@@ -130,6 +131,7 @@ def prepare_corpus(corpus_dir: Path, repo_root: Path, offline: bool = False) -> 
         source = "cached"
         if not (fpath.is_file() and fpath.stat().st_size >= min_bytes):
             downloaded = False
+            error = "offline mode"
             if not offline:
                 try:
                     req = urllib.request.Request(
@@ -142,9 +144,18 @@ def prepare_corpus(corpus_dir: Path, repo_root: Path, offline: bool = False) -> 
                         fpath.write_bytes(data)
                         downloaded = True
                         source = "downloaded"
+                    else:
+                        error = f"received {len(data)} bytes; expected at least {min_bytes}"
                 except Exception as exc:
-                    print(f"[warn] failed to fetch {fname} ({url}): {exc}", file=sys.stderr)
+                    error = str(exc)
             if not downloaded:
+                if not offline:
+                    raise SystemExit(f"error: failed to fetch benchmark file {fname} ({url}): {error}")
+                message = f"Using fallback data for benchmark file {fname}; offline mode was requested."
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    print(f"::warning::{message}", file=sys.stderr)
+                else:
+                    print(f"[warn] {message}", file=sys.stderr)
                 fpath.write_bytes(fallback_payload(fname, repo_root))
                 source = "fallback"
         files.append((cat, fname, fpath, source))
@@ -390,6 +401,10 @@ def render_markdown(
         f"- **Corpus**: {len(corpus)} real-world filetypes ({tot_mb:.2f} MB total) · {runs}-run interleaved median · SHA-256 verified",
         "",
     ]
+
+    fallbacks = [fname for _, fname, _, source in corpus if source == "fallback"]
+    if fallbacks:
+        lines[6:6] = [f"- **Warning**: fallback data used for: {', '.join(fallbacks)}", ""]
 
     if base_bin_kb is not None and head_bin_kb is not None:
         lines.extend([

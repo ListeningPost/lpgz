@@ -1,0 +1,219 @@
+corpus,file,config,compress_maxrss_kb,decompress_maxrss_kb,verified
+upstream,rfc1951.txt,lpgz -1,3664,3784,PASS
+upstream,rfc1951.txt,lpgz -3,3668,3780,PASS
+upstream,rfc1951.txt,lpgz -6,5252,3944,PASS
+upstream,rfc1951.txt,lpgz -19,5196,4084,PASS
+upstream,rfc1951.txt,lpgz -1 -T1,3536,3780,PASS
+upstream,rfc1951.txt,lpgz -3 -T1,3580,3824,PASS
+upstream,rfc1951.txt,lpgz -6 -T1,5208,4008,PASS
+upstream,rfc1951.txt,lpgz -19 -T1,5148,3948,PASS
+upstream,rfc1951.txt,zstd -1 -T1,3140,3044,PASS
+upstream,rfc1951.txt,zstd -3 -T1,3340,2784,PASS
+upstream,rfc1951.txt,zstd -9 -T1,3620,3020,PASS
+upstream,rfc1951.txt,zstd -19 -T1,4236,2960,PASS
+upstream,rfc1951.txt,zstd -1 -T0,3080,2944,PASS
+upstream,rfc1951.txt,zstd -3 -T0,3464,3164,PASS
+upstream,rfc1951.txt,zstd -9 -T0,3544,3064,PASS
+upstream,rfc1951.txt,zstd -19 -T0,4400,3064,PASS
+upstream,rfc1951.txt,xz -6,13832,2112,PASS
+upstream,rfc1951.txt,xz -9,18388,1936,PASS
+upstream,rfc1951.txt,zstd --ultra -22 -T1,4156,2996,PASS
+upstream,rfc1951.txt,zstd --ultra -22 -T0,4412,2816,PASS
+upstream,rust_lib.rs,lpgz -3,5404,4344,PASS
+upstream,rust_lib.rs,lpgz -6,6032,3980,PASS
+upstream,rust_lib.rs,lpgz -19,5892,4024,PASS
+upstream,rust_lib.rs,lpgz -1 -T1,5296,4220,PASS
+upstream,rust_lib.rs,lpgz -3 -T1,5280,4336,PASS
+upstream,rust_lib.rs,lpgz -6 -T1,5948,4112,PASS
+upstream,rust_lib.rs,lpgz -19 -T1,5892,4152,PASS
+upstream,rust_lib.rs,zstd -1 -T1,3420,2980,PASS
+upstream,rust_lib.rs,zstd -3 -T1,3992,3076,PASS
+upstream,rust_lib.rs,zstd -9 -T1,6164,3036,PASS
+upstream,rust_lib.rs,zstd -19 -T1,8016,2980,PASS
+upstream,rust_lib.rs,zstd -1 -T0,3576,3012,PASS
+upstream,rust_lib.rs,zstd -3 -T0,4028,2944,PASS
+upstream,rust_lib.rs,zstd -9 -T0,6084,2996,PASS
+upstream,rust_lib.rs,zstd -19 -T0,8120,3004,PASS
+upstream,rust_lib.rs,xz -6,19080,2288,PASS
+upstream,rust_lib.rs,xz -9,33668,2248,PASS
+upstream,rust_lib.rs,zstd --ultra -22 -T1,7964,3196,PASS
+upstream,rust_lib.rs,zstd --ultra -22 -T0,8136,3068,PASS
+upstream,rust_lib.rs,lpgz -1,5336,4272,PASS
+upstream,gitignore_all.json,lpgz -6,8108,5456,PASS
+upstream,gitignore_all.json,lpgz -19,8144,5280,PASS
+upstream,gitignore_all.json,lpgz -1 -T1,5720,5456,PASS
+upstream,gitignore_all.json,lpgz -3 -T1,5968,5452,PASS
+upstream,gitignore_all.json,lpgz -6 -T1,7896,5412,PASS
+upstream,gitignore_all.json,lpgz -19 -T1,7896,5336,PASS
+upstream,gitignore_all.json,zstd -1 -T1,4508,3408,PASS
+upstream,gitignore_all.json,zstd -3 -T1,4840,3500,PASS
+upstream,gitignore_all.json,zstd -9 -T1,14424,3348,PASS
+upstream,gitignore_all.json,zstd -19 -T1,21128,3520,PASS
+upstream,gitignore_all.json,zstd -1 -T0,4308,3464,PASS
+upstream,gitignore_all.json,zstd -3 -T0,5084,3624,PASS
+upstream,gitignore_all.json,zstd -9 -T0,14520,3420,PASS
+upstream,gitignore_all.json,zstd -19 -T0,21264,3344,PASS
+upstream,gitignore_all.json,xz -6,24576,3116,PASS
+upstream,gitignore_all.json,xz -9,47740,3064,PASS
+upstream,gitignore_all.json,zstd --ultra -22 -T1,21296,3384,PASS
+upstream,gitignore_all.json,zstd --ultra -22 -T0,21460,3240,PASS
+upstream,gitignore_all.json,lpgz -1,5892,5404,PASS
+upstream,gitignore_all.json,lpgz -3,5808,5428,PASS
+upstream,sqlite_shell.c,lpgz -19,7804,5320,PASS
+upstream,sqlite_shell.c,lpgz -1 -T1,5996,5340,PASS
+upstream,sqlite_shell.c,lpgz -3 -T1,5944,5416,PASS
+upstream,sqlite_shell.c,lpgz -6 -T1,7896,5232,PASS
+upstream,sqlite_shell.c,lpgz -19 -T1,7844,5160,PASS
+upstream,sqlite_shell.c,zstd -1 -T1,4652,3676,PASS
+upstream,sqlite_shell.c,zstd -3 -T1,5072,3516,PASS
+upstream,sqlite_shell.c,zstd -9 -T1,14544,3520,PASS
+upstream,sqlite_shell.c,zstd -19 -T1,21188,3408,PASS
+upstream,sqlite_shell.c,zstd -1 -T0,4456,3528,PASS
+upstream,sqlite_shell.c,zstd -3 -T0,5084,3476,PASS
+upstream,sqlite_shell.c,zstd -9 -T0,14700,3544,PASS
+upstream,sqlite_shell.c,zstd -19 -T0,21236,3524,PASS
+upstream,sqlite_shell.c,xz -6,24200,3176,PASS
+upstream,sqlite_shell.c,xz -9,59860,3224,PASS
+upstream,sqlite_shell.c,zstd --ultra -22 -T1,21376,3400,PASS
+upstream,sqlite_shell.c,zstd --ultra -22 -T0,21304,3520,PASS
+upstream,sqlite_shell.c,lpgz -1,5828,5444,PASS
+upstream,sqlite_shell.c,lpgz -3,5860,5560,PASS
+upstream,sqlite_shell.c,lpgz -6,7956,5364,PASS
+upstream,wiki_comp.html,lpgz -1 -T1,5808,5564,PASS
+upstream,wiki_comp.html,lpgz -3 -T1,5824,5588,PASS
+upstream,wiki_comp.html,lpgz -6 -T1,8552,5536,PASS
+upstream,wiki_comp.html,lpgz -19 -T1,8600,5464,PASS
+upstream,wiki_comp.html,zstd -1 -T1,4684,3512,PASS
+upstream,wiki_comp.html,zstd -3 -T1,5176,3576,PASS
+upstream,wiki_comp.html,zstd -9 -T1,14368,3604,PASS
+upstream,wiki_comp.html,zstd -19 -T1,21436,3488,PASS
+upstream,wiki_comp.html,zstd -1 -T0,4760,3680,PASS
+upstream,wiki_comp.html,zstd -3 -T0,5244,3492,PASS
+upstream,wiki_comp.html,zstd -9 -T0,14792,3272,PASS
+upstream,wiki_comp.html,zstd -19 -T0,21628,3496,PASS
+upstream,wiki_comp.html,xz -6,25436,3356,PASS
+upstream,wiki_comp.html,xz -9,60628,3216,PASS
+upstream,wiki_comp.html,zstd --ultra -22 -T1,21324,3476,PASS
+upstream,wiki_comp.html,zstd --ultra -22 -T0,21548,3520,PASS
+upstream,wiki_comp.html,lpgz -1,5812,5588,PASS
+upstream,wiki_comp.html,lpgz -3,5748,5828,PASS
+upstream,wiki_comp.html,lpgz -6,8496,5552,PASS
+upstream,wiki_comp.html,lpgz -19,8508,5340,PASS
+upstream,moby_dick.txt,lpgz -3 -T1,7120,7072,PASS
+upstream,moby_dick.txt,lpgz -6 -T1,12256,7024,PASS
+upstream,moby_dick.txt,lpgz -19 -T1,11956,6992,PASS
+upstream,moby_dick.txt,zstd -1 -T1,6276,4544,PASS
+upstream,moby_dick.txt,zstd -3 -T1,7024,4780,PASS
+upstream,moby_dick.txt,zstd -9 -T1,16212,4744,PASS
+upstream,moby_dick.txt,zstd -19 -T1,39380,4868,PASS
+upstream,moby_dick.txt,zstd -1 -T0,6800,4440,PASS
+upstream,moby_dick.txt,zstd -3 -T0,7184,4704,PASS
+upstream,moby_dick.txt,zstd -9 -T0,16304,4544,PASS
+upstream,moby_dick.txt,zstd -19 -T0,39712,4664,PASS
+upstream,moby_dick.txt,xz -6,31628,4776,PASS
+upstream,moby_dick.txt,xz -9,57164,4860,PASS
+upstream,moby_dick.txt,zstd --ultra -22 -T1,39548,4836,PASS
+upstream,moby_dick.txt,zstd --ultra -22 -T0,39728,4424,PASS
+upstream,moby_dick.txt,lpgz -1,7476,7348,PASS
+upstream,moby_dick.txt,lpgz -3,7568,7296,PASS
+upstream,moby_dick.txt,lpgz -6,12116,7044,PASS
+upstream,moby_dick.txt,lpgz -19,11976,6972,PASS
+upstream,moby_dick.txt,lpgz -1 -T1,7324,7144,PASS
+upstream,world_cities.csv,lpgz -6 -T1,13492,8016,PASS
+upstream,world_cities.csv,lpgz -19 -T1,13632,7852,PASS
+upstream,world_cities.csv,zstd -1 -T1,6944,4520,PASS
+upstream,world_cities.csv,zstd -3 -T1,7252,5080,PASS
+upstream,world_cities.csv,zstd -9 -T1,16920,5040,PASS
+upstream,world_cities.csv,zstd -19 -T1,39844,5012,PASS
+upstream,world_cities.csv,zstd -1 -T0,6984,4288,PASS
+upstream,world_cities.csv,zstd -3 -T0,7316,5000,PASS
+upstream,world_cities.csv,zstd -9 -T0,16740,5044,PASS
+upstream,world_cities.csv,zstd -19 -T0,39944,4848,PASS
+upstream,world_cities.csv,xz -6,34800,5568,PASS
+upstream,world_cities.csv,xz -9,71696,5408,PASS
+upstream,world_cities.csv,zstd --ultra -22 -T1,39984,5076,PASS
+upstream,world_cities.csv,zstd --ultra -22 -T0,39964,4948,PASS
+upstream,world_cities.csv,lpgz -1,9056,8812,PASS
+upstream,world_cities.csv,lpgz -3,9112,8612,PASS
+upstream,world_cities.csv,lpgz -6,13336,8388,PASS
+upstream,world_cities.csv,lpgz -19,13632,8352,PASS
+upstream,world_cities.csv,lpgz -1 -T1,7432,7904,PASS
+upstream,world_cities.csv,lpgz -3 -T1,7308,8152,PASS
+upstream,arxiv_paper.pdf,lpgz -19 -T1,17040,10180,PASS
+upstream,arxiv_paper.pdf,zstd -1 -T1,8240,4872,PASS
+upstream,arxiv_paper.pdf,zstd -3 -T1,8692,6568,PASS
+upstream,arxiv_paper.pdf,zstd -9 -T1,18172,6604,PASS
+upstream,arxiv_paper.pdf,zstd -19 -T1,57416,6444,PASS
+upstream,arxiv_paper.pdf,zstd -1 -T0,8248,4932,PASS
+upstream,arxiv_paper.pdf,zstd -3 -T0,9044,6508,PASS
+upstream,arxiv_paper.pdf,zstd -9 -T0,18336,6272,PASS
+upstream,arxiv_paper.pdf,zstd -19 -T0,57688,6424,PASS
+upstream,arxiv_paper.pdf,xz -6,41736,7320,PASS
+upstream,arxiv_paper.pdf,xz -9,90652,7360,PASS
+upstream,arxiv_paper.pdf,zstd --ultra -22 -T1,73952,6524,PASS
+upstream,arxiv_paper.pdf,zstd --ultra -22 -T0,74112,6148,PASS
+upstream,arxiv_paper.pdf,lpgz -1,13364,10344,PASS
+upstream,arxiv_paper.pdf,lpgz -3,13232,10656,PASS
+upstream,arxiv_paper.pdf,lpgz -6,16728,10020,PASS
+upstream,arxiv_paper.pdf,lpgz -19,17088,10296,PASS
+upstream,arxiv_paper.pdf,lpgz -1 -T1,9864,10248,PASS
+upstream,arxiv_paper.pdf,lpgz -3 -T1,9860,10164,PASS
+upstream,arxiv_paper.pdf,lpgz -6 -T1,17012,10216,PASS
+silesia,mozilla,zstd -3 -T1,45988,6932,PASS
+silesia,mozilla,zstd -9 -T1,71712,9156,PASS
+silesia,mozilla,zstd -19 -T1,147664,12796,PASS
+silesia,mozilla,zstd -1 -T0,39448,5304,PASS
+silesia,mozilla,zstd -3 -T0,79952,6988,PASS
+silesia,mozilla,zstd -9 -T0,113656,9088,PASS
+silesia,mozilla,zstd -19 -T0,235908,12936,PASS
+silesia,mozilla,xz -6,280588,77660,PASS
+silesia,mozilla,xz -9,581236,115080,PASS
+silesia,mozilla,lpgz -1,108928,84392,PASS
+silesia,mozilla,lpgz -3,109044,83132,PASS
+silesia,mozilla,lpgz -6,247292,84008,PASS
+silesia,mozilla,lpgz -19,247568,82704,PASS
+silesia,mozilla,lpgz -1 -T1,95132,84112,PASS
+silesia,mozilla,lpgz -3 -T1,94828,83928,PASS
+silesia,mozilla,lpgz -6 -T1,101992,84440,PASS
+silesia,mozilla,lpgz -19 -T1,101860,82700,PASS
+silesia,mozilla,zstd -1 -T1,16732,5368,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -1,34500,31764,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -3,34636,31704,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -6,93564,30912,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -19,93620,31488,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -1 -T1,32644,31720,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -3 -T1,32544,31504,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -6 -T1,49348,31548,PASS
+binary,linux-6.1.1-first16MiB.tar,lpgz -19 -T1,49228,31220,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -1 -T1,13556,5376,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -3 -T1,23676,6700,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -9 -T1,34140,8848,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -19 -T1,106256,12920,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -1 -T0,25752,5240,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -3 -T0,26592,6884,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -9 -T0,34236,8640,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd -19 -T0,106064,12584,PASS
+binary,linux-6.1.1-first16MiB.tar,xz -6,116168,29208,PASS
+binary,linux-6.1.1-first16MiB.tar,xz -9,234216,37288,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd --ultra -22 -T1,286356,20604,PASS
+binary,linux-6.1.1-first16MiB.tar,zstd --ultra -22 -T0,286424,20700,PASS
+logs,json-service.jsonl,lpgz -6,48976,19560,PASS
+logs,json-service.jsonl,lpgz -19,49184,19428,PASS
+logs,json-service.jsonl,lpgz -1 -T1,16104,19884,PASS
+logs,json-service.jsonl,lpgz -3 -T1,16208,19628,PASS
+logs,json-service.jsonl,lpgz -6 -T1,34696,19512,PASS
+logs,json-service.jsonl,lpgz -19 -T1,34732,19496,PASS
+logs,json-service.jsonl,zstd -1 -T1,12944,5156,PASS
+logs,json-service.jsonl,zstd -3 -T1,14768,6280,PASS
+logs,json-service.jsonl,zstd -9 -T1,23704,8416,PASS
+logs,json-service.jsonl,zstd -19 -T1,95852,12200,PASS
+logs,json-service.jsonl,zstd -1 -T0,14348,4968,PASS
+logs,json-service.jsonl,zstd -3 -T0,15488,6552,PASS
+logs,json-service.jsonl,zstd -9 -T0,23932,8340,PASS
+logs,json-service.jsonl,zstd -19 -T0,96072,12024,PASS
+logs,json-service.jsonl,xz -6,91400,19196,PASS
+logs,json-service.jsonl,xz -9,93168,19228,PASS
+logs,json-service.jsonl,zstd --ultra -22 -T1,276128,11936,PASS
+logs,json-service.jsonl,zstd --ultra -22 -T0,276248,12124,PASS
+logs,json-service.jsonl,lpgz -1,18328,19924,PASS
+logs,json-service.jsonl,lpgz -3,18372,19624,PASS

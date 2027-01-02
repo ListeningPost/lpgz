@@ -1,0 +1,31 @@
+Benchmark date: 2027-01-01
+lpgz version: 0.2.0
+lpgz commit: 5988b264a38426b4c190f3d2d30bef71351510d8
+
+OS: Debian GNU/Linux 13 (trixie), Linux 6.12.115
+Architecture: x86_64 (virtualized KVM)
+CPU: Intel(R) Xeon(R) Processor, family 6, model 207, stepping 2
+CPUs: 8 cores / 8 threads
+Relevant CPU features: AVX, AVX2, AVX-512F, AVX512BW, AVX512VL, AVX512_VNNI, AVX512_BF16
+Memory: 15 GiB
+GPU: none
+Working filesystem for timed runs: tmpfs
+Conditions: shared machine with unrelated background processes
+
+rustc: 1.85.1 (4eb161250 2025-03-15)
+cargo: 1.85.1 (d73d2caf9 2024-12-31)
+zstd: 1.5.7
+xz / liblzma: 5.8.1
+GNU time: 1.9
+Python: 3.13.5
+matplotlib: 3.10.1
+Lean: 4.37.1
+lpgz CLI version string: 1.5.6-lpgz (backend=cpu-only)
+
+Main build: cargo build --release --no-default-features --features zstd-symbols,cpu-only
+Comparison build: cargo build --release
+
+SHA-256 checksums of the original artifacts:
+df493345bd2931581c3f4d68c1e773c1cca2dd2a1280c6794bb90d5891566a64  cpu-only lpgz
+43151844642416db639336cb10be20fa13cced6ae29a832001ec6ad07330fe7c  default lpgz
+0626e25f45c0ffb5dc801f13b7c82a3b75743ba07e3a71835a41e3d9f63c77af  silesia.zip

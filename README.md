@@ -10,7 +10,7 @@
   <a href="packaging/aur/PKGBUILD"><img src="https://img.shields.io/badge/AUR-lpgz--git-00FF8F?style=flat-square&labelColor=05111B" alt="AUR" /></a>
 </p>
 
-**LPGZ (`lpgz` / `*.lp.gz`)** is a formally verified, cross-platform Rust lossless compression library, C ABI (`libzstd` drop-in), and CLI built by [Listening Post](https://huggingface.co/listeningpost). Powered by **NeonFW-SLM** (pretrained 90 KB `NSLM0001` neural backbone + multi-scale online-SGD `int8` fast-weight neural layers + neural gate + 4-way branchless rANS), it beats `zstd` on unseen multi-filetype compression ratio while shipping in a **34% smaller shared library** (`523.6 KB` vs `796 KB` `libzstd.dylib`).
+**LPGZ (`lpgz` / `*.lp.gz`)** is a formally verified, cross-platform Rust lossless compression library, C ABI (`libzstd` drop-in), and CLI built by [Listening Post](https://huggingface.co/listeningpost). Powered by **NeonFW-SLM** (pretrained 90 KB `NSLM0001` neural backbone + multi-scale online-SGD `int8` fast-weight neural layers + neural gate + 4-way branchless rANS), it beats `zstd` at its default compression level (`-3`) on unseen multi-filetype compression ratio while shipping in a **34% smaller shared library** (`523.6 KB` vs `796 KB` `libzstd.dylib`).
 
 ---
 
@@ -24,7 +24,7 @@
   <img src="docs/assets/bench-speed-size.svg" alt="Throughput and Compiled Binary Footprint vs zstd" width="100%" />
 </p>
 
-| File | Size | `zstd` (Ratio · C / D) | **`lpgz -3`** (Ratio · C / D) | **`lpgz -6`** (Ratio · C / D) | SHA-256 |
+| File | Size | `zstd -3` (default; Ratio · C / D) | **`lpgz -3`** (Ratio · C / D) | **`lpgz -6`** (Ratio · C / D) | SHA-256 |
 |---|---:|---|---|---|:-:|
 | `rfc1951.txt` *(RFC text)* | 36 KB | 31.88% · 14.7 / 15.2 MB/s | 36.26% · **16.3 / 15.8 MB/s** | 32.81% · 13.9 / 15.4 MB/s | PASS |
 | `rust_lib.rs` *(Rust src)* | 171 KB | 23.94% · 71.3 / 70.6 MB/s | 26.41% · 49.2 / 49.2 MB/s | **22.95%** · 42.7 / 49.5 MB/s | PASS |
@@ -34,7 +34,9 @@
 | `moby_dick.txt` *(English prose)* | 1.18 MB | 39.43% · 212.4 / 362.6 MB/s | 44.27% · 97.5 / 107.4 MB/s | 40.38% · 58.8 / 101.2 MB/s | PASS |
 | `world_cities.csv` *(Tabular CSV)* | 1.52 MB | 33.77% · 274.3 / 481.6 MB/s | 35.77% · 115.9 / 137.4 MB/s | **32.45%** · 69.2 / 132.8 MB/s | PASS |
 | `arxiv_paper.pdf` *(PDF binary)* | 2.11 MB | 49.60% · 498.2 / 685.9 MB/s | 52.16% · **320.2 / 371.9 MB/s** | **47.77%** · 115.4 / **354.5 MB/s** | PASS |
-| **Aggregate (8 files)** | **6.44 MB** | **36.82%** | **39.59%** | **35.87%** *(beats `zstd`)* | **ALL PASS** |
+| **Aggregate (8 files)** | **6.44 MB** | **36.82%** | **39.59%** | **35.87%** *(beats `zstd -3`)* | **ALL PASS** |
+
+The `zstd` column above uses zstd's default compression level (`-3`). See the [independent multi-level x86 benchmarks](docs/benchmarks-x86.md) for comparisons with additional zstd levels and xz on Silesia and other data.
 
 ---
 
