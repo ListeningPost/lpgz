@@ -625,11 +625,13 @@ fn sample_entropy(src: &[u8]) -> f64 {
         }
         n = src.len();
     } else {
-        // 4 evenly spaced 4 KiB slices across the chunk
+        // 4 interior 4 KiB slices (15%, 38%, 62%, 85%) to avoid header/trailer skew
+        // (e.g. PNG IHDR/iCCP, PDF %PDF/xref, ZIP central directory).
         let slice_len = 4096usize;
         let max_start = src.len() - slice_len;
-        for i in 0..4 {
-            let start = (max_start * i) / 3;
+        const PCTS: [usize; 4] = [15, 38, 62, 85];
+        for &pct in &PCTS {
+            let start = (max_start * pct) / 100;
             for &b in &src[start..start + slice_len] {
                 counts[b as usize] += 1;
             }
@@ -824,10 +826,10 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
         return raw;
     }
 
-    // Pre-LZ entropy probe: avoid allocating/thrashing 22 MiB hash chains on
+    // Pre-LZ entropy probe: avoid allocating/thrashing deep hash chains on
     // already-compressed or encrypted payloads (Flate PDFs, PNG, JPEG, MP4, ZIP).
     let ent = sample_entropy(chunk);
-    if ent > 7.93 && opts.level <= 9 {
+    if ent > 7.90 && opts.level <= 9 {
         // Quick low-overhead check for rare duplicated compressed blobs
         let fast = parse_lz_fast(chunk);
         let fast_matched = chunk.len().saturating_sub(fast.literals.len());
@@ -840,7 +842,7 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
     }
 
     // Run level-adaptive 5 MiB copy/match cache parser
-    let parsed = if opts.level <= 3 || ent > 7.93 {
+    let parsed = if opts.level <= 3 || ent > 7.80 {
         parse_lz_fast(chunk)
     } else if opts.level <= 9 {
         parse_lz_chain(chunk, 12, false)
