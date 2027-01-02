@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/lpgz-pr-corpus
-          key: lpgz-pr-corpus-v1
+          key: lpgz-pr-corpus-v2
 
       - name: Ensure zstd reference CLI is installed
         shell: bash

@@ -1,0 +1,24 @@
+corpus,file,bytes,sha256,source
+upstream,rfc1951.txt,36944,5ebf4b5b7fe1c3a0c0ab9aa3ac8c0f3853a7dc484905e76e03b0b0f301350009,https://www.rfc-editor.org/rfc/rfc1951.txt
+upstream,rust_lib.rs,168126,eb5f143c8d28ba0b9ffeefe8cd8f89d8bebcc27ea4f82557417852ba8038d22b,"substitute for 404 https://raw.githubusercontent.com/rust-lang/cargo/master/src/cargo/core/resolver/mod.rs; concatenation of https://raw.githubusercontent.com/rust-lang/cargo/master/src/resolver/{mod.rs,features.rs,errors.rs,dep_cache.rs,encode.rs}"
+upstream,gitignore_all.json,608139,0a81b53d833ed73fefdd5d2ad9568a4deb6a227b60667e9f7afda786499373e2,https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/api/json/catalog.json
+upstream,sqlite_shell.c,541404,626d6b08508eb8ce3abd34d8c18442ec02cf007a518b22add87fddfa6303c01b,https://raw.githubusercontent.com/sqlite/sqlite/master/src/shell.c.in
+upstream,wiki_comp.html,678257,8adfeb73a9458c1242679f6fff4294a33b81719bd5b3ad34790ec3d1230b8a9f,https://en.wikipedia.org/wiki/Data_compression
+upstream,moby_dick.txt,1276315,b5e88b71a1cda068e9ab1d94344c9d932338ba6da1a66def97a1aecd9cfcc87d,https://www.gutenberg.org/cache/epub/2701/pg2701.txt
+upstream,world_cities.csv,1588676,4718732f6ad974989725a867b8e123e462bfe7e06634787324e5d27c58cad96b,https://raw.githubusercontent.com/datasets/world-cities/master/data/world-cities.csv
+upstream,arxiv_paper.pdf,2215244,bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697,https://arxiv.org/pdf/1706.03762.pdf
+silesia,dickens,10192446,b24c37886142e11d0ee687db6ab06f936207aa7f2ea1fd1d9a36763c7a507e6a,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,mozilla,51220480,657fc3764b0c75ac9de9623125705831ebbfbe08fed248df73bc2dc66e2a963b,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,mr,9970564,68637ed52e3e4860174ed2dc0840ac77d5f1a60abbcb13770d5754e3774d53e6,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,nci,33553445,fc63a31770947b8c2062d3b19ca94c00485a232bb91b502021948fee983e1635,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,ooffice,6152192,e7ee013880d34dd5208283d0d3d91b07f442e067454276095ded14f322a656eb,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,osdb,10085684,60f027179302ca3ad87c58ac90b6be72ec23588aaa7a3b7fe8ecc0f11def3fa3,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,reymont,6627202,0eac0114a3dfe6e2ee1f345a0f79d653cb26c3bc9f0ed79238af4933422b7578,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,samba,21606400,93ba07bc44d8267789c1d911992f40b089ffa2140b4a160fac11ccae9a40e7b2,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,sao,7251944,c2d0ea2cc59d4c21b7fe43a71499342a00cbe530a1d5548770e91ecd6214adcc,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,webster,41458703,6a68f69b26daf09f9dd84f7470368553194a0b294fcfa80f1604efb11143a383,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,x-ray,8474240,7de9fce1405dc44ae5e6813ed21cd5751e761bd4265655a005d39b9685d1c9ad,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+silesia,xml,5345280,0e82e54e695c1938e4193448022543845b33020c8be6bf3bf3ead2224903e08c,https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip
+binary,linux-6.1.1-first16MiB.tar,16777216,d7b9df5eebfa9082cae7b4c9b8c5b79ab6113f5bdade85b4cb9954a623f710fe,https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.1.tar.xz (decompressed; first 16777216 bytes)
+binary,elf-binaries.bin,16777216,b8d08cd2799b5b5e91fb95a1f0a90ed53bef29611014cfde7c3691fd1ab6c7b3,"concatenated local ELF files: /usr/bin/rustc (14424 bytes), /usr/bin/cargo (16762792 bytes)"
+logs,json-service.jsonl,8388611,dd32f42a9fbc39766d368cd6511a18f7b28ef6351f0c669a79b75e9d82564746,"deterministic synthetic JSON service log, seed 123"

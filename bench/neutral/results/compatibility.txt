@@ -1,0 +1,33 @@
+zstd magic: 28b52ffd lpgz magic: b'LPZF'
+lpgz -d real.zst to file: exit=1; stdout=0 bytes; stdout_matches_original=False; stderr='lpgz: error: decompress failed: not an LPZF frame'
+file out1 exists: False
+lpgz -dc < real.zst: exit=1; stdout=0 bytes; stdout_matches_original=False; stderr='lpgz: error: decompress failed: not an LPZF frame'
+lpgz -t real.zst: exit=1; stdout=0 bytes; stdout_matches_original=False; stderr="lpgz: error: unknown option '-t'"
+zstd -dc < own.lp: exit=1; stdout=0 bytes; stdout_matches_original=False; stderr='zstd: /*stdin*\\: unsupported format'
+lpgz -dc < own.lp: exit=0; stdout=36944 bytes; stdout_matches_original=True; stderr=''
+dynamic exports: 34 total; 14 ZSTD_ symbols
+ZSTD_compress ZSTD_compressBound ZSTD_compressCCtx ZSTD_createCCtx ZSTD_createDCtx ZSTD_decompress ZSTD_decompressDCtx ZSTD_freeCCtx ZSTD_freeDCtx ZSTD_getErrorName ZSTD_getFrameContentSize ZSTD_isError ZSTD_versionNumber ZSTD_versionString
+system libzstd.so.1.5.7: 175 ZSTD_ symbols; 14 shared with lpgz; 161 not exported by lpgz
+examples missing: ZSTD_CCtxParams_getParameter ZSTD_CCtxParams_init ZSTD_CCtxParams_init_advanced ZSTD_CCtxParams_registerSequenceProducer ZSTD_CCtxParams_reset ZSTD_CCtxParams_setParameter ZSTD_CCtx_getParameter ZSTD_CCtx_loadDictionary ZSTD_CCtx_loadDictionary_advanced ZSTD_CCtx_loadDictionary_byReference ZSTD_CCtx_refCDict ZSTD_CCtx_refPrefix ZSTD_CCtx_refPrefix_advanced ZSTD_CCtx_refThreadPool ZSTD_CCtx_reset ZSTD_CCtx_setCParams ZSTD_CCtx_setFParams ZSTD_CCtx_setParameter ZSTD_CCtx_setParametersUsingCCtxParams ZSTD_CCtx_setParams ZSTD_CCtx_setPledgedSrcSize ZSTD_CStreamInSize ZSTD_CStreamOutSize ZSTD_DCtx_getParameter ZSTD_DCtx_loadDictionary ZSTD_DCtx_loadDictionary_advanced ZSTD_DCtx_loadDictionary_byReference ZSTD_DCtx_refDDict ZSTD_DCtx_refPrefix ZSTD_DCtx_refPrefix_advanced
+static archive ZSTD_ symbols: 14
+C library decode real zstd: return=18446744073709551615; isError=1; matches=False
+C API decode own lpgz: return=36944; isError=0; matches=True
+C API compress: return=13397; isError=0; magic=b'LPZF'
+compile C ABI test: 0
+run C ABI test: 0 === lpgz C99 libzstd ABI test suite ===
+  [PASS] oneshot  empty-0B             level=3         0 ->      24 bytes
+  [PASS] oneshot  small-1B             level=3         1 ->      34 bytes
+  [PASS] oneshot  small-12B            level=1        12 ->      45 bytes
+  [PASS] oneshot  small-64B            level=3        64 ->      97 bytes
+  [PASS] oneshot  repetitive-16K       level=3     16384 ->     198 bytes
+  [PASS] oneshot  repetitive-16K       level=9     16384 ->     198 bytes
+  [PASS] oneshot  binary-64K           level=3     65536 ->   65569 bytes
+  [PASS] oneshot  multiblock-300K      level=3    307200 ->  153794 bytes
+  [PASS] cctx/dctx empty-0B            level=3         0 ->      24 bytes
+  [PASS] cctx/dctx small-1B            level=1         1 ->      34 bytes
+  [PASS] cctx/dctx small-12B           level=3        12 ->      45 bytes
+  [PASS] cctx/dctx repetitive-16K      level=3     16384 ->     198 bytes
+  [PASS] cctx/dctx binary-64K          level=6     65536 ->   65569 bytes
+  [PASS] cctx/dctx multiblock-300K     level=3    307200 ->  153794 bytes
+  [PASS] error-paths (dstTooSmall, corruptFrame, ZSTD_isError)
+=== ALL C ABI TESTS PASSED ===

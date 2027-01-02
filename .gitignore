@@ -35,3 +35,6 @@ lean/.lake/
 
 # OS / editor clutter
 .DS_Store
+
+# Neutral benchmark downloads and new runs
+bench/neutral/.work/

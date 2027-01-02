@@ -1,0 +1,32 @@
+corpus,config,ratio_pct,compress_MBps
+all,xz -9,22.4656,2.023
+all,xz -6,22.7222,2.928
+all,zstd -9 -T0,27.0695,63.033
+all,zstd -3 -T0,30.3404,290.348
+all,zstd -1 -T0,33.5706,778.129
+upstream,xz -6,30.6077,3.434
+upstream,zstd -9 -T1,33.6625,40.717
+upstream,zstd -3 -T1,35.8231,144.44
+upstream,zstd -1 -T1,38.1262,183.915
+silesia,xz -9,23.0235,1.936
+silesia,xz -6,23.3129,2.991
+silesia,zstd -9 -T0,27.9242,68.11
+silesia,zstd -3 -T0,31.2433,299.623
+silesia,zstd -1 -T0,34.5746,863.452
+binary,xz -9,20.386,2.267
+binary,xz -6,20.5542,2.42
+binary,zstd -9 -T1,24.2743,47.809
+binary,lpgz -6,25.8394,62.809
+binary,zstd -3 -T0,27.7215,299.877
+binary,zstd -1 -T0,31.4716,835.748
+logs,zstd --ultra -22 -T1,9.3449,1.313
+logs,zstd -19 -T1,9.3453,1.903
+logs,xz -6,9.7844,3.574
+logs,zstd -9 -T1,11.0658,67.068
+logs,lpgz -6,12.0765,69.893
+logs,zstd -1 -T0,12.7379,878.573
+ultra-subset,xz -9,16.091,3.031
+ultra-subset,xz -6,16.1042,3.263
+ultra-subset,zstd -9 -T1,18.1755,55.546
+ultra-subset,zstd -3 -T0,20.5756,259.748
+ultra-subset,zstd -1 -T0,21.9677,491.595
