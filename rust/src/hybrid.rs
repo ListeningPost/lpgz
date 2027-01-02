@@ -539,16 +539,16 @@ fn parse_lz_chain(src: &[u8], max_depth: usize, lazy2: bool) -> ParsedStreams {
 
     while pos <= limit {
         let miss = pos - anchor;
-        let depth = if miss > 256 { 2 } else { max_depth };
+        let depth = if miss > 1024 { 2 } else { max_depth };
         let (mut ml, mut off, mut score) =
             find_best_chain(src, pos, &head, &prev, &sb.rep, depth);
-        if miss <= 256 {
+        if miss <= 1024 {
             insert(src, pos, &mut head, &mut prev);
         }
 
         if ml < MIN_MATCH {
-            let step = if miss > 256 {
-                1 + ((miss - 256) >> 7)
+            let step = if miss > 1024 {
+                1 + ((miss - 1024) >> 7)
             } else {
                 1
             };
@@ -836,7 +836,7 @@ fn compress_chunk(model: &Model, chunk: &[u8], opts: &CompressOptions) -> Vec<u8
     }
 
     // Run level-adaptive 5 MiB copy/match cache parser
-    let parsed = if opts.level <= 3 || ent > 7.88 {
+    let parsed = if opts.level <= 3 || ent > 7.93 {
         parse_lz_fast(chunk)
     } else if opts.level <= 9 {
         parse_lz_chain(chunk, 12, false)
